@@ -22,6 +22,7 @@ from .providers import (
     ProviderError,
     UsageSnapshot,
 )
+from .version import __version__
 
 LOG_PATH = Path(tempfile.gettempdir()) / "quotaix.log"
 
@@ -81,9 +82,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="quotaix", description="QuotaiX — limity Claude/Codex")
     parser.add_argument("--cli", action="store_true", help="jednorazowy wydruk limitów w konsoli")
     parser.add_argument("--diagnose", action="store_true", help="szczegółowy log diagnostyczny")
+    parser.add_argument(
+        "--version", action="version", version=f"QuotaiX {__version__}"
+    )
     args = parser.parse_args(argv)
 
     setup_logging(args.diagnose)
+    logging.info("QuotaiX %s start", __version__)
 
     if args.cli:
         return run_cli()
