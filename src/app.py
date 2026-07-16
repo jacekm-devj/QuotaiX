@@ -18,6 +18,8 @@ from .providers import (
     ProviderError,
     UsageSnapshot,
 )
+from .ui import win32_taskbar
+from .ui.taskbar_widget import TaskbarWidget
 from .ui.tray import ProviderTrayIcon
 
 log = logging.getLogger(__name__)
@@ -32,11 +34,17 @@ class QuotaixApp:
         self._app = app
         self._settings: Settings = settings_mod.load()
         self._snapshots: dict[str, UsageSnapshot] = {}
-        self._widget = None  # TaskbarWidget, tworzony w etapie 3
 
         self._menu = self._build_menu()
         self._trays: dict[str, ProviderTrayIcon] = {}
         self._rebuild_trays()
+
+        self._widget = TaskbarWidget(
+            self._menu, self._settings, self._on_widget_position_changed
+        )
+        if self._settings.widget_visible:
+            self._widget.show()
+        self._widget.apply_window_integration()
 
         self._poller = Poller(
             self._enabled_providers(), self._settings.clamped_interval()
@@ -158,6 +166,11 @@ class QuotaixApp:
 
     # -- widget (etap 3) ---------------------------------------------------
 
+    def _on_widget_position_changed(self, x: int, y: int) -> None:
+        self._settings.widget_x = x
+        self._settings.widget_y = y
+        settings_mod.save(self._settings)
+
     def toggle_widget(self) -> None:
         if self._widget is None:
             return
@@ -195,6 +208,9 @@ class QuotaixApp:
 
 def run() -> int:
     import sys
+
+    # Per-monitor DPI awareness MUSI być ustawiona przed startem Qt.
+    win32_taskbar.ensure_dpi_awareness()
 
     app = QApplication(sys.argv)
     app.setApplicationName("QuotaiX")
