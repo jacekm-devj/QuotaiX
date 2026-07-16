@@ -1,0 +1,210 @@
+"""Kontroler aplikacji: składa settings + poller + tray (+ widget od etapu 3)."""
+
+from __future__ import annotations
+
+import logging
+from functools import partial
+
+from PySide6.QtGui import QAction, QActionGroup
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from .core import settings as settings_mod
+from .core.poller import Poller
+from .core.settings import Settings
+from .providers import (
+    ClaudeProvider,
+    CodexProvider,
+    Provider,
+    ProviderError,
+    UsageSnapshot,
+)
+from .ui.tray import ProviderTrayIcon
+
+log = logging.getLogger(__name__)
+
+INTERVAL_CHOICES_S = (30, 60, 120, 300, 600)
+
+
+class QuotaixApp:
+    """Trzyma cały stan aplikacji i reaguje na sygnały pollera oraz menu."""
+
+    def __init__(self, app: QApplication) -> None:
+        self._app = app
+        self._settings: Settings = settings_mod.load()
+        self._snapshots: dict[str, UsageSnapshot] = {}
+        self._widget = None  # TaskbarWidget, tworzony w etapie 3
+
+        self._menu = self._build_menu()
+        self._trays: dict[str, ProviderTrayIcon] = {}
+        self._rebuild_trays()
+
+        self._poller = Poller(
+            self._enabled_providers(), self._settings.clamped_interval()
+        )
+        self._poller.snapshot_ready.connect(self._on_snapshot)
+        self._poller.poll_failed.connect(self._on_poll_failed)
+        self._poller.start()
+
+    # -- providery -------------------------------------------------------
+
+    def _enabled_providers(self) -> list[Provider]:
+        providers: list[Provider] = []
+        if self._settings.claude_enabled:
+            providers.append(ClaudeProvider())
+        if self._settings.codex_enabled:
+            providers.append(CodexProvider())
+        return providers
+
+    # -- menu kontekstowe (SPEC pkt 5) ------------------------------------
+
+    def _build_menu(self) -> QMenu:
+        menu = QMenu()
+
+        refresh = QAction("Odśwież", menu)
+        refresh.triggered.connect(lambda: self._poller.request_refresh())
+        menu.addAction(refresh)
+
+        models = menu.addMenu("Modele")
+        self._claude_action = QAction("Claude Code", models, checkable=True)
+        self._claude_action.setChecked(self._settings.claude_enabled)
+        self._claude_action.toggled.connect(partial(self._set_provider_enabled, "claude"))
+        models.addAction(self._claude_action)
+        self._codex_action = QAction("Codex", models, checkable=True)
+        self._codex_action.setChecked(self._settings.codex_enabled)
+        self._codex_action.toggled.connect(partial(self._set_provider_enabled, "codex"))
+        models.addAction(self._codex_action)
+
+        intervals = menu.addMenu("Częstotliwość odświeżania")
+        group = QActionGroup(intervals)
+        group.setExclusive(True)
+        for seconds in INTERVAL_CHOICES_S:
+            label = f"{seconds} s" if seconds < 120 else f"{seconds // 60} min"
+            action = QAction(label, intervals, checkable=True)
+            action.setChecked(seconds == self._settings.clamped_interval())
+            action.triggered.connect(partial(self._set_interval, seconds))
+            group.addAction(action)
+            intervals.addAction(action)
+
+        self._autostart_action = QAction("Start z Windows", menu, checkable=True)
+        self._autostart_action.setChecked(self._settings.autostart)
+        self._autostart_action.toggled.connect(self._set_autostart)
+        menu.addAction(self._autostart_action)
+
+        reset_position = QAction("Reset pozycji", menu)
+        reset_position.triggered.connect(self._reset_widget_position)
+        menu.addAction(reset_position)
+
+        menu.addSeparator()
+        quit_action = QAction("Zakończ", menu)
+        quit_action.triggered.connect(self.quit)
+        menu.addAction(quit_action)
+
+        return menu
+
+    def _rebuild_trays(self) -> None:
+        wanted = {
+            "claude": ("Claude Code", self._settings.claude_enabled),
+            "codex": ("Codex", self._settings.codex_enabled),
+        }
+        for name, (display, enabled) in wanted.items():
+            tray = self._trays.get(name)
+            if enabled and tray is None:
+                tray = ProviderTrayIcon(name, display, self._menu, self.toggle_widget)
+                snapshot = self._snapshots.get(name)
+                if snapshot is not None:
+                    tray.update_snapshot(snapshot)
+                tray.show()
+                self._trays[name] = tray
+            elif not enabled and tray is not None:
+                tray.hide()
+                del self._trays[name]
+
+    # -- akcje menu --------------------------------------------------------
+
+    def _set_provider_enabled(self, name: str, enabled: bool) -> None:
+        if name == "claude":
+            self._settings.claude_enabled = enabled
+        else:
+            self._settings.codex_enabled = enabled
+        # Nie pozwól wyłączyć obu — apka nie miałaby czego pokazywać.
+        if not self._settings.claude_enabled and not self._settings.codex_enabled:
+            if name == "claude":
+                self._settings.codex_enabled = True
+                self._codex_action.setChecked(True)
+            else:
+                self._settings.claude_enabled = True
+                self._claude_action.setChecked(True)
+        settings_mod.save(self._settings)
+        self._rebuild_trays()
+        self._poller.set_providers(self._enabled_providers())
+        self._refresh_widget()
+
+    def _set_interval(self, seconds: int) -> None:
+        self._settings.refresh_interval_s = seconds
+        settings_mod.save(self._settings)
+        self._poller.set_interval(seconds)
+
+    def _set_autostart(self, enabled: bool) -> None:
+        self._settings.autostart = enabled
+        settings_mod.save(self._settings)
+        log.info("autostart: %s (rejestracja w rejestrze — etap 4)", enabled)
+
+    def _reset_widget_position(self) -> None:
+        self._settings.widget_x = None
+        self._settings.widget_y = None
+        settings_mod.save(self._settings)
+        if self._widget is not None:
+            self._widget.reposition_to_default()
+
+    # -- widget (etap 3) ---------------------------------------------------
+
+    def toggle_widget(self) -> None:
+        if self._widget is None:
+            return
+        visible = not self._widget.isVisible()
+        self._widget.setVisible(visible)
+        self._settings.widget_visible = visible
+        settings_mod.save(self._settings)
+
+    def _refresh_widget(self) -> None:
+        if self._widget is not None:
+            self._widget.update_snapshots(self._snapshots, self._settings)
+
+    # -- sygnały pollera -----------------------------------------------------
+
+    def _on_snapshot(self, provider_name: str, snapshot: UsageSnapshot) -> None:
+        self._snapshots[provider_name] = snapshot
+        tray = self._trays.get(provider_name)
+        if tray is not None:
+            tray.update_snapshot(snapshot)
+        self._refresh_widget()
+
+    def _on_poll_failed(self, provider_name: str, error: ProviderError) -> None:
+        tray = self._trays.get(provider_name)
+        if tray is not None:
+            tray.show_error(error)
+        if self._widget is not None:
+            self._widget.show_error(provider_name, error)
+
+    # -- cykl życia ----------------------------------------------------------
+
+    def quit(self) -> None:
+        self._poller.stop()
+        self._app.quit()
+
+
+def run() -> int:
+    import sys
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("QuotaiX")
+    app.setQuitOnLastWindowClosed(False)
+
+    if not QSystemTrayIcon.isSystemTrayAvailable():
+        print("Brak obszaru powiadomień (tray) — nie mogę wystartować.")
+        return 1
+
+    controller = QuotaixApp(app)
+    exit_code = app.exec()
+    controller._poller.stop()
+    return exit_code
