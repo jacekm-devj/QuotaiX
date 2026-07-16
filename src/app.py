@@ -5,10 +5,12 @@ from __future__ import annotations
 import logging
 from functools import partial
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from .core import autostart as autostart_mod
+from .core import sessions as sessions_mod
 from .core import settings as settings_mod
 from .core.poller import Poller
 from .core.settings import Settings
@@ -53,6 +55,14 @@ class QuotaixApp:
         self._poller.snapshot_ready.connect(self._on_snapshot)
         self._poller.poll_failed.connect(self._on_poll_failed)
         self._poller.start()
+
+        # Licznik aktywnych sesji Claude Code (etap 6) — tani odczyt
+        # lokalnego pliku, więc może chodzić częściej niż poll sieci.
+        self._sessions_timer = QTimer()
+        self._sessions_timer.setInterval(10_000)
+        self._sessions_timer.timeout.connect(self._update_sessions_count)
+        self._sessions_timer.start()
+        self._update_sessions_count()
 
     # -- providery -------------------------------------------------------
 
@@ -215,6 +225,17 @@ class QuotaixApp:
     def _refresh_widget(self) -> None:
         if self._widget is not None:
             self._widget.update_snapshots(self._snapshots, self._settings)
+
+    def _update_sessions_count(self) -> None:
+        if self._widget is None:
+            return
+        if not self._settings.show_sessions:
+            self._widget.set_sessions_count(None)
+            return
+        sessions = sessions_mod.read_active_sessions()
+        self._widget.set_sessions_count(
+            len(sessions) if sessions is not None else None
+        )
 
     # -- sygnały pollera -----------------------------------------------------
 
