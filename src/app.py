@@ -8,6 +8,7 @@ from functools import partial
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from .core import autostart as autostart_mod
 from .core import settings as settings_mod
 from .core.poller import Poller
 from .core.settings import Settings
@@ -93,6 +94,10 @@ class QuotaixApp:
             group.addAction(action)
             intervals.addAction(action)
 
+        self._monitor_menu = menu.addMenu("Monitor")
+        self._monitor_menu.aboutToShow.connect(self._rebuild_monitor_menu)
+        self._rebuild_monitor_menu()
+
         self._autostart_action = QAction("Start z Windows", menu, checkable=True)
         self._autostart_action.setChecked(self._settings.autostart)
         self._autostart_action.toggled.connect(self._set_autostart)
@@ -152,10 +157,38 @@ class QuotaixApp:
         settings_mod.save(self._settings)
         self._poller.set_interval(seconds)
 
-    def _set_autostart(self, enabled: bool) -> None:
-        self._settings.autostart = enabled
+    def _rebuild_monitor_menu(self) -> None:
+        """Lista monitorów budowana przy każdym otwarciu (hot-plug)."""
+        self._monitor_menu.clear()
+        group = QActionGroup(self._monitor_menu)
+        group.setExclusive(True)
+        taskbars = win32_taskbar.find_taskbars()
+        count = max(1, len(taskbars))
+        for index in range(count):
+            label = "Główny" if index == 0 else f"Monitor {index + 1}"
+            action = QAction(label, self._monitor_menu, checkable=True)
+            action.setChecked(index == self._settings.monitor_index)
+            action.triggered.connect(partial(self._set_monitor, index))
+            group.addAction(action)
+            self._monitor_menu.addAction(action)
+
+    def _set_monitor(self, index: int) -> None:
+        self._settings.monitor_index = index
+        # Zmiana monitora unieważnia ręcznie zapisaną pozycję.
+        self._settings.widget_x = None
+        self._settings.widget_y = None
         settings_mod.save(self._settings)
-        log.info("autostart: %s (rejestracja w rejestrze — etap 4)", enabled)
+        if self._widget is not None:
+            self._widget.apply_window_integration()
+
+    def _set_autostart(self, enabled: bool) -> None:
+        if autostart_mod.set_autostart(enabled) or not enabled:
+            self._settings.autostart = enabled
+        else:
+            # Wpis do rejestru nie powiódł się — cofnij przełącznik.
+            self._settings.autostart = False
+            self._autostart_action.setChecked(False)
+        settings_mod.save(self._settings)
 
     def _reset_widget_position(self) -> None:
         self._settings.widget_x = None

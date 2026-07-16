@@ -69,6 +69,8 @@ class ClaudeCredentials:
     access_token: str
     expires_at_ms: int | None  # unix epoch w milisekundach
     source: Path
+    # Nazwa dystrybucji WSL, z której pochodzą credentiale; None = plik Windows.
+    wsl_distro: str | None = None
 
     def is_expired(self, now_ms: int | None = None) -> bool:
         if self.expires_at_ms is None:
@@ -81,7 +83,9 @@ def default_credentials_path() -> Path:
     return Path.home() / ".claude" / ".credentials.json"
 
 
-def parse_credentials(content: str, source: Path) -> ClaudeCredentials | None:
+def parse_credentials(
+    content: str, source: Path, wsl_distro: str | None = None
+) -> ClaudeCredentials | None:
     """Parsuje zawartość .credentials.json; None gdy struktura nieznana."""
     try:
         data = json.loads(content)
@@ -95,7 +99,98 @@ def parse_credentials(content: str, source: Path) -> ClaudeCredentials | None:
         return None
     expires = oauth.get("expiresAt")
     expires_ms = int(expires) if isinstance(expires, (int, float)) else None
-    return ClaudeCredentials(access_token=token, expires_at_ms=expires_ms, source=source)
+    return ClaudeCredentials(
+        access_token=token,
+        expires_at_ms=expires_ms,
+        source=source,
+        wsl_distro=wsl_distro,
+    )
+
+
+# -- WSL (etap 4) -----------------------------------------------------------
+#
+# Gdy brak credentiali na Windows, szukamy ich w dystrybucjach WSL —
+# `wsl.exe -d <distro> cat ~/.claude/.credentials.json`. `wsl.exe -l -q`
+# wypisuje nazwy w UTF-16LE, stąd dedykowany dekoder.
+
+
+def decode_wsl_text(data: bytes) -> str:
+    """Dekoduje wyjście wsl.exe (UTF-16LE z/bez BOM albo UTF-8)."""
+    if not data:
+        return ""
+    if data.startswith(b"\xff\xfe"):
+        return data[2:].decode("utf-16-le", errors="replace")
+    # Heurystyka: dużo bajtów zerowych na nieparzystych pozycjach = UTF-16LE.
+    sample = data[:128]
+    if len(sample) >= 2:
+        zero_high = sum(1 for i in range(1, len(sample), 2) if sample[i] == 0)
+        if zero_high * 2 >= len(sample) // 2:
+            return data.decode("utf-16-le", errors="replace")
+    return data.decode("utf-8", errors="replace")
+
+
+def list_wsl_distros(timeout_s: float = 5.0) -> list[str]:
+    """Nazwy zainstalowanych dystrybucji WSL (pusta lista poza Windows)."""
+    if sys.platform != "win32":
+        return []
+    try:
+        result = subprocess.run(
+            ["wsl.exe", "-l", "-q"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout_s,
+            creationflags=CREATE_NO_WINDOW,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode != 0:
+        return []
+    text = decode_wsl_text(result.stdout)
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def read_wsl_credentials(distro: str, timeout_s: float = 5.0) -> ClaudeCredentials | None:
+    """Czyta ~/.claude/.credentials.json wewnątrz dystrybucji WSL."""
+    try:
+        result = subprocess.run(
+            ["wsl.exe", "-d", distro, "--", "sh", "-lc",
+             "cat ~/.claude/.credentials.json"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout_s,
+            creationflags=CREATE_NO_WINDOW,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    content = result.stdout.decode("utf-8", errors="replace")
+    pseudo_path = Path(f"//wsl$/{distro}/~/.claude/.credentials.json")
+    return parse_credentials(content, pseudo_path, wsl_distro=distro)
+
+
+def cli_refresh_token_wsl(distro: str) -> None:
+    """Refresh tokenu przez `claude -p .` uruchomione wewnątrz WSL."""
+    log.info("odświeżam token Claude przez CLI w WSL (%s)", distro)
+    script = (
+        "if command -v claude >/dev/null 2>&1; then claude -p .; "
+        'elif [ -x "$HOME/.local/bin/claude" ]; then "$HOME/.local/bin/claude" -p .; '
+        "else exit 127; fi"
+    )
+    try:
+        subprocess.run(
+            ["wsl.exe", "-d", distro, "--", "bash", "-lic", script],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=CLI_REFRESH_TIMEOUT_S,
+            creationflags=CREATE_NO_WINDOW,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        log.warning("refresh tokenu Claude w WSL nieudany: %s", error)
 
 
 def parse_usage_response(data: Mapping[str, Any]) -> tuple[UsageWindow, UsageWindow]:
@@ -218,7 +313,11 @@ class ClaudeProvider(Provider):
         return creds
 
     def _read_wsl_credentials(self) -> ClaudeCredentials | None:
-        """Fallback WSL — implementowany w etapie 4 (patrz SPEC.md)."""
+        """Fallback: pierwsze poprawne credentiale z dystrybucji WSL."""
+        for distro in list_wsl_distros():
+            creds = read_wsl_credentials(distro)
+            if creds is not None:
+                return creds
         return None
 
     def _credentials_or_raise(self) -> ClaudeCredentials:
@@ -229,7 +328,10 @@ class ClaudeProvider(Provider):
             )
         if creds.is_expired():
             log.info("token Claude wygasł — próbuję odświeżyć przez CLI")
-            cli_refresh_token()
+            if creds.wsl_distro:
+                cli_refresh_token_wsl(creds.wsl_distro)
+            else:
+                cli_refresh_token()
             creds = self._read_credentials()
             if creds is None or creds.is_expired():
                 raise TokenExpiredError(

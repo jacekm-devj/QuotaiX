@@ -129,3 +129,40 @@ class TestUsageWindowFormatting:
             percent=10.0, resets_at=datetime(2026, 3, 7, 2, 15, tzinfo=timezone.utc)
         )
         assert window.countdown_text(now) == "50:15"
+
+
+class TestWslDecoding:
+    def test_utf16le_with_bom(self) -> None:
+        from src.providers.claude import decode_wsl_text
+
+        data = "﻿Ubuntu\r\nDebian\r\n".encode("utf-16-le")
+        assert decode_wsl_text(data).split() == ["Ubuntu", "Debian"]
+
+    def test_utf16le_without_bom(self) -> None:
+        from src.providers.claude import decode_wsl_text
+
+        data = "Ubuntu-22.04\r\n".encode("utf-16-le")
+        assert decode_wsl_text(data).strip() == "Ubuntu-22.04"
+
+    def test_plain_utf8(self) -> None:
+        from src.providers.claude import decode_wsl_text
+
+        assert decode_wsl_text(b"Ubuntu\n").strip() == "Ubuntu"
+
+    def test_empty(self) -> None:
+        from src.providers.claude import decode_wsl_text
+
+        assert decode_wsl_text(b"") == ""
+
+
+class TestWslCredentials:
+    def test_parse_credentials_keeps_distro(self) -> None:
+        from pathlib import Path
+
+        from src.providers.claude import parse_credentials
+
+        creds = parse_credentials(
+            load_fixture("claude_credentials.json"), Path("x"), wsl_distro="Ubuntu"
+        )
+        assert creds is not None
+        assert creds.wsl_distro == "Ubuntu"
