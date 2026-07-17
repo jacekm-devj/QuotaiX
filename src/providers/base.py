@@ -26,6 +26,11 @@ from datetime import datetime, timezone
 from typing import Any
 
 
+#: Past this distance a countdown stops being readable and a date serves
+#: better. See ``UsageWindow.reset_text``.
+DATE_THRESHOLD_S = 24 * 3600
+
+
 class ProviderError(Exception):
     """Base provider error. The message MUST NOT contain secrets."""
 
@@ -73,6 +78,26 @@ class UsageWindow:
         hours, minutes = divmod(total_minutes, 60)
         return f"{hours:02d}:{minutes:02d}"
 
+    def reset_text(self, now: datetime | None = None) -> str:
+        """Return the reset moment phrased the way a human reads it.
+
+        Within a day, a countdown answers the real question ("can I finish
+        this task?"), so we keep ``hh:mm``. Beyond a day it stops meaning
+        anything — a weekly window reads ``167:22``, which nobody converts to
+        "Friday lunchtime" in their head — so we switch to the local weekday
+        and clock time instead.
+
+        The threshold therefore falls exactly where the countdown starts to
+        matter: a window still shows a date while it is far away, and turns
+        into a ticking clock on its final day. Empty string when no data.
+        """
+        secs = self.remaining(now)
+        if secs is None or self.resets_at is None:
+            return ""
+        if secs <= DATE_THRESHOLD_S:
+            return self.countdown_text(now)
+        return self.resets_at.astimezone().strftime("%a %H:%M")
+
 
 @dataclass(frozen=True)
 class UsageSnapshot:
@@ -84,6 +109,13 @@ class UsageSnapshot:
     fetched_at: datetime = field(
         default_factory=lambda: datetime.now(timezone.utc)
     )
+    #: Credits the vendor granted that reset a limit window early ("banked
+    #: resets"). Codex grants them; Claude has no equivalent.
+    #:
+    #: None and 0 mean different things and the UI must not conflate them:
+    #: None = this provider does not report the concept, so say nothing;
+    #: 0 = it does, and you have none left.
+    reset_credits: int | None = None
     raw: dict[str, Any] | None = None  # raw response, for --diagnose
 
 
