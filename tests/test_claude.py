@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
+from src.providers import claude as claude_mod
+from src.providers.claude import USAGE_THROTTLE_COOLDOWN_S, ClaudeProvider
+
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -166,3 +171,128 @@ class TestWslCredentials:
         )
         assert creds is not None
         assert creds.wsl_distro == "Ubuntu"
+
+
+class FakeResponse:
+    def __init__(self, status_code: int, headers: dict | None = None, payload=None):
+        self.status_code = status_code
+        self.headers = headers or {}
+        self._payload = payload
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("not json")
+        return self._payload
+
+
+#: Enough rate-limit headers for the Messages API fallback to build a snapshot.
+FALLBACK_HEADERS = {
+    "anthropic-ratelimit-unified-5h-utilization": "0.42",
+    "anthropic-ratelimit-unified-5h-reset": "1772000000",
+    "anthropic-ratelimit-unified-7d-utilization": "0.10",
+    "anthropic-ratelimit-unified-7d-reset": "1772400000",
+}
+
+USAGE_PAYLOAD = {
+    "five_hour": {"utilization": 12.5, "resets_at": "2026-03-05T08:00:00+00:00"},
+    "seven_day": {"utilization": 3.0, "resets_at": "2026-03-09T08:00:00+00:00"},
+}
+
+
+class Calls:
+    """Counts what actually left the machine."""
+
+    def __init__(self) -> None:
+        self.usage = 0
+        self.messages = 0
+
+
+@pytest.fixture
+def http(monkeypatch):
+    """Stub the network and the clock; return (calls, set_usage_status, tick)."""
+    calls = Calls()
+    state = {"usage_status": 429, "now": 1000.0}
+
+    def fake_get(url, **kwargs):
+        calls.usage += 1
+        if state["usage_status"] == 200:
+            return FakeResponse(200, payload=USAGE_PAYLOAD)
+        return FakeResponse(state["usage_status"])
+
+    def fake_post(url, **kwargs):
+        calls.messages += 1
+        return FakeResponse(200, headers=dict(FALLBACK_HEADERS), payload={})
+
+    monkeypatch.setattr(claude_mod.requests, "get", fake_get)
+    monkeypatch.setattr(claude_mod.requests, "post", fake_post)
+    monkeypatch.setattr(claude_mod.time, "monotonic", lambda: state["now"])
+    return calls, state
+
+
+@pytest.fixture
+def provider() -> ClaudeProvider:
+    return ClaudeProvider(credentials_path=FIXTURES / "claude_credentials.json")
+
+
+class TestUsageEndpointThrottling:
+    """A 429 there means "stop asking", not "retry next minute".
+
+    The endpoint stays wedged while it is polled, so re-probing it every cycle
+    both keeps it shut and drives every reading through the fallback — which
+    spends real quota on a POST to the Messages API.
+    """
+
+    def test_falls_back_to_messages_api_on_429(self, provider, http) -> None:
+        calls, _ = http
+        snapshot = provider.fetch()
+        assert calls.usage == 1 and calls.messages == 1
+        assert snapshot.session.percent == 42.0  # 0.42 fraction -> percent
+
+    def test_stops_probing_the_endpoint_while_cooling_down(self, provider, http) -> None:
+        calls, state = http
+        provider.fetch()
+        for _ in range(5):
+            state["now"] += 60  # five more polls, one minute apart
+            provider.fetch()
+        assert calls.usage == 1, "the throttled endpoint must not be re-probed"
+        assert calls.messages == 6, "readings keep coming from the fallback"
+
+    def test_probes_again_once_the_cooldown_expires(self, provider, http) -> None:
+        calls, state = http
+        provider.fetch()
+        state["now"] += USAGE_THROTTLE_COOLDOWN_S + 1
+        provider.fetch()
+        assert calls.usage == 2
+
+    def test_recovery_returns_to_the_endpoint_and_stops_spending_quota(
+        self, provider, http
+    ) -> None:
+        calls, state = http
+        provider.fetch()  # 429 -> fallback
+        state["usage_status"] = 200
+        state["now"] += USAGE_THROTTLE_COOLDOWN_S + 1
+        snapshot = provider.fetch()
+        assert snapshot.session.percent == 12.5  # straight from the endpoint
+        assert calls.messages == 1, "no fallback POST once the endpoint works"
+
+        state["now"] += 60
+        provider.fetch()
+        assert calls.usage == 3, "a healthy endpoint is polled every cycle"
+        assert calls.messages == 1
+
+    def test_healthy_endpoint_never_touches_the_messages_api(self, provider, http) -> None:
+        calls, state = http
+        state["usage_status"] = 200
+        for _ in range(3):
+            provider.fetch()
+            state["now"] += 60
+        assert calls.usage == 3 and calls.messages == 0
+
+    def test_other_failures_do_not_trigger_the_long_cooldown(self, provider, http) -> None:
+        """A 500 is transient — unlike a 429 it is worth retrying next poll."""
+        calls, state = http
+        state["usage_status"] = 500
+        provider.fetch()
+        state["now"] += 60
+        provider.fetch()
+        assert calls.usage == 2

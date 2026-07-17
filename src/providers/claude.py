@@ -55,11 +55,31 @@ ANTHROPIC_VERSION = "2023-06-01"
 HTTP_TIMEOUT_S = 30
 CLI_REFRESH_TIMEOUT_S = 30
 
+#: How long to leave the usage endpoint alone after it rate-limits us.
+#:
+#: That endpoint throttles hard and then stays wedged: once it starts
+#: answering 429 it keeps doing so for the rest of the session, with
+#: ``retry-after: 0`` and no hint of when it frees up, and continuing to poll
+#: is what keeps it shut (anthropics/claude-code#30930, #31637, #31021). Any
+#: tool polling it every 30–60 s trips this within minutes.
+#:
+#: So a 429 is not "retry soon" here — it means stop asking. The Messages API
+#: fallback carries us in the meantime, and we re-probe rarely.
+USAGE_THROTTLE_COOLDOWN_S = 30 * 60
+
 # Cheap model for the Messages API fallback (we only care about the headers).
 MODEL_FALLBACK_CHAIN = ("claude-3-haiku-20240307", "claude-haiku-4-5-20251001")
 
 # Windows flag: do not open a console window when invoking the CLI.
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+
+
+class _UsageEndpointThrottled(RequestFailedError):
+    """The usage endpoint answered 429.
+
+    Separate from "the endpoint is down", because the response differs: a
+    throttle means back off for a long time, not retry on the next poll.
+    """
 
 
 @dataclass(frozen=True)
@@ -299,6 +319,9 @@ class ClaudeProvider(Provider):
 
     def __init__(self, credentials_path: Path | None = None) -> None:
         self._credentials_path = credentials_path or default_credentials_path()
+        #: time.monotonic() before which the usage endpoint is not worth
+        #: asking; 0 = ask now. See USAGE_THROTTLE_COOLDOWN_S.
+        self._usage_retry_at = 0.0
 
     # -- credentials ---------------------------------------------------
 
@@ -343,14 +366,32 @@ class ClaudeProvider(Provider):
     # -- HTTP ----------------------------------------------------------
 
     def fetch(self) -> UsageSnapshot:
+        """Read the limits, preferring the usage endpoint over the fallback.
+
+        The fallback is not free: it POSTs to the Messages API, so it spends a
+        sliver of the very quota it reports. That is fine occasionally and
+        wrong to do while also hammering an endpoint that has already told us
+        to go away — hence the cooldown.
+        """
         creds = self._credentials_or_raise()
-        try:
-            return self._fetch_usage_endpoint(creds.access_token)
-        except AuthRequiredError:
-            raise
-        except RequestFailedError:
-            log.info("usage endpoint unavailable — falling back to Messages API")
-            return self._fetch_via_messages(creds.access_token)
+        if time.monotonic() >= self._usage_retry_at:
+            try:
+                snapshot = self._fetch_usage_endpoint(creds.access_token)
+            except AuthRequiredError:
+                raise
+            except _UsageEndpointThrottled:
+                self._usage_retry_at = time.monotonic() + USAGE_THROTTLE_COOLDOWN_S
+                log.info(
+                    "usage endpoint rate limited — Messages API fallback for the "
+                    "next %d min",
+                    USAGE_THROTTLE_COOLDOWN_S // 60,
+                )
+            except RequestFailedError as error:
+                log.info("usage endpoint unavailable (%s) — falling back", error)
+            else:
+                self._usage_retry_at = 0.0
+                return snapshot
+        return self._fetch_via_messages(creds.access_token)
 
     def _fetch_usage_endpoint(self, token: str) -> UsageSnapshot:
         try:
@@ -368,6 +409,8 @@ class ClaudeProvider(Provider):
             raise AuthRequiredError(
                 f"usage endpoint returned {response.status_code} — sign in again"
             )
+        if response.status_code == 429:
+            raise _UsageEndpointThrottled("usage endpoint returned 429")
         if response.status_code != 200:
             raise RequestFailedError(f"usage endpoint returned {response.status_code}")
         try:
