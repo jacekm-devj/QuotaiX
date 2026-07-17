@@ -10,11 +10,14 @@ Data source (see SPEC.md — hard requirement):
   (when known) and ``User-Agent: codex-cli``. Response::
 
       {"rate_limit": {
-          "primary_window":   {"used_percent": 12.5, "reset_at": 1700000000},
-          "secondary_window": {"used_percent":  3.0, "reset_at": 1700400000}}}
+          "primary_window":   {"used_percent": 12.5, "reset_at": 1700000000,
+                               "limit_window_seconds": 18000},
+          "secondary_window": {"used_percent":  3.0, "reset_at": 1700400000,
+                               "limit_window_seconds": 604800}}}
 
-  ``primary_window`` = the session window (equivalent of 5h),
-  ``secondary_window`` = the weekly window; ``reset_at`` in unix seconds.
+  ``reset_at`` is in unix seconds. Do NOT read the slot names as durations —
+  see ``parse_usage_response``: which window is which is decided by
+  ``limit_window_seconds``, not by the key it arrived under.
 * Expired token (401/403): run ``codex exec .`` locally — the CLI refreshes
   the token and rewrites auth.json — then read the file again.
 
@@ -55,6 +58,11 @@ CLI_REFRESH_TIMEOUT_S = 30
 
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
+#: A rate-limit window at or below this length is the short "session" window,
+#: anything longer is the weekly one. The real values are 5 h (18 000 s) and
+#: 7 d (604 800 s), so the boundary is nowhere near either.
+SESSION_WINDOW_MAX_S = 24 * 3600
+
 
 @dataclass(frozen=True)
 class CodexCredentials:
@@ -90,22 +98,87 @@ def parse_auth_file(content: str, source: Path) -> CodexCredentials | None:
     return CodexCredentials(access_token=access_token, account_id=account_id, source=source)
 
 
+def parse_reset_credits(data: Mapping[str, Any]) -> int | None:
+    """Count of banked rate-limit resets the account can still spend.
+
+    Codex lets you bank a rate-limit reset and redeem it later, and the usage
+    response carries the balance in ``rate_limit_reset_credits``::
+
+        {"rate_limit_reset_credits": {"available_count": 4,
+                                      "applicable_available_count": 0}}
+
+    We read ``available_count`` — the documented "how many credits are
+    available to spend". The sibling ``applicable_available_count`` is not
+    documented anywhere (neither the openai/codex issues asking for these to
+    be exposed, nor the tooling that redeems them, mention it), so we do not
+    guess at a meaning and surface it as fact.
+
+    Returns None when the response says nothing about credits — meaning "not
+    reported", which the UI must not render as "you have 0".
+    """
+    credits = data.get("rate_limit_reset_credits")
+    if not isinstance(credits, Mapping):
+        return None
+    count = credits.get("available_count")
+    if isinstance(count, bool) or not isinstance(count, (int, float)):
+        return None
+    return max(0, int(count))
+
+
+def _window_duration_s(raw: Mapping[str, Any]) -> float | None:
+    """Length of a rate-limit window in seconds, or None when not reported."""
+    seconds = raw.get("limit_window_seconds")
+    if isinstance(seconds, (int, float)) and seconds > 0:
+        return float(seconds)
+    minutes = raw.get("window_minutes")
+    if isinstance(minutes, (int, float)) and minutes > 0:
+        return float(minutes) * 60.0
+    return None
+
+
+def _parse_window(raw: Mapping[str, Any]) -> UsageWindow:
+    used = raw.get("used_percent")
+    percent = float(used) if isinstance(used, (int, float)) else None
+    reset_at = raw.get("reset_at")
+    resets = parse_unix_timestamp(reset_at) if isinstance(reset_at, (int, float)) else None
+    return UsageWindow(percent=percent, resets_at=resets)
+
+
 def parse_usage_response(data: Mapping[str, Any]) -> tuple[UsageWindow, UsageWindow]:
-    """Parse the wham/usage response -> (session window, weekly window)."""
+    """Parse the wham/usage response -> (session window, weekly window).
 
-    def window(raw: Any) -> UsageWindow:
-        if not isinstance(raw, Mapping):
-            return UsageWindow()
-        used = raw.get("used_percent")
-        percent = float(used) if isinstance(used, (int, float)) else None
-        reset_at = raw.get("reset_at")
-        resets = parse_unix_timestamp(reset_at) if isinstance(reset_at, (int, float)) else None
-        return UsageWindow(percent=percent, resets_at=resets)
+    Each window is filed by the length it reports (``limit_window_seconds``),
+    NOT by the slot it arrives in. That distinction matters: in July 2026
+    OpenAI removed the 5 h limit on Plus/Business/Pro, and ``primary_window``
+    — historically the 5 h window — started carrying the weekly limit
+    (``limit_window_seconds: 604800``) with ``secondary_window: null``. Slot
+    position is therefore not a reliable signal of duration.
 
+    OpenAI called that removal temporary ("should return once the incident is
+    resolved"), so reading the duration also means the 5 h window reappears in
+    the session slot by itself, with no code change, whenever it comes back.
+
+    Windows that report no duration fall back to the historical slot meaning
+    (primary = session, secondary = weekly). A window absent from the response
+    stays empty — the UI then simply does not draw it.
+    """
     rate_limit = data.get("rate_limit")
     if not isinstance(rate_limit, Mapping):
         return UsageWindow(), UsageWindow()
-    return window(rate_limit.get("primary_window")), window(rate_limit.get("secondary_window"))
+
+    buckets: dict[str, UsageWindow] = {}
+    for key, fallback in (("primary_window", "session"), ("secondary_window", "weekly")):
+        raw = rate_limit.get(key)
+        if not isinstance(raw, Mapping):
+            continue
+        duration = _window_duration_s(raw)
+        if duration is None:
+            bucket = fallback
+        else:
+            bucket = "session" if duration <= SESSION_WINDOW_MAX_S else "weekly"
+        buckets[bucket] = _parse_window(raw)
+
+    return buckets.get("session", UsageWindow()), buckets.get("weekly", UsageWindow())
 
 
 def _resolve_cli_command() -> list[str]:
@@ -192,4 +265,10 @@ class CodexProvider(Provider):
         except ValueError:
             raise RequestFailedError("Codex usage endpoint: unparsable JSON")
         session, weekly = parse_usage_response(data)
-        return UsageSnapshot(provider=self.name, session=session, weekly=weekly, raw=data)
+        return UsageSnapshot(
+            provider=self.name,
+            session=session,
+            weekly=weekly,
+            reset_credits=parse_reset_credits(data),
+            raw=data,
+        )
