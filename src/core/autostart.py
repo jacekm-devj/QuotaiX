@@ -1,7 +1,7 @@
-"""Autostart z Windows — wpis w kluczu rejestru HKCU\\...\\Run.
+"""Start with Windows — an entry under the HKCU\\...\\Run registry key.
 
-Best-effort: porażka jest logowana i zwracana jako False, nigdy nie
-crashuje UI. Na systemach innych niż Windows funkcje są no-op.
+Best-effort: failures are logged and returned as False, never crashing the
+UI. On systems other than Windows the functions are no-ops.
 """
 
 from __future__ import annotations
@@ -17,11 +17,11 @@ VALUE_NAME = "QuotaiX"
 
 
 def _launch_command() -> str:
-    """Polecenie startowe: exe z PyInstallera albo pythonw -m src.main."""
+    """Return the launch command: the PyInstaller exe, or pythonw -m src.main."""
     if getattr(sys, "frozen", False):
         return f'"{sys.executable}"'
-    # Uruchomienie ze źródeł: pythonw (bez okna konsoli) + launcher, który
-    # sam ustawia sys.path — działa z dowolnego katalogu roboczego.
+    # Running from source: pythonw (no console window) plus the launcher,
+    # which sets up sys.path itself — works from any working directory.
     interpreter = Path(sys.executable)
     pythonw = interpreter.with_name("pythonw.exe")
     if pythonw.exists():
@@ -31,9 +31,9 @@ def _launch_command() -> str:
 
 
 def set_autostart(enabled: bool) -> bool:
-    """Włącza/wyłącza autostart. Zwraca True gdy operacja się powiodła."""
+    """Enable/disable autostart. Return True when the operation succeeded."""
     if sys.platform != "win32":
-        log.info("autostart pomijany — to nie Windows")
+        log.info("autostart skipped — not Windows")
         return False
     import winreg
 
@@ -50,7 +50,7 @@ def set_autostart(enabled: bool) -> bool:
                     pass
         return True
     except OSError as error:
-        log.warning("zmiana autostartu nieudana: %s", error)
+        log.warning("changing autostart failed: %s", error)
         return False
 
 

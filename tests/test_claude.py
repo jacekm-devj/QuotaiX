@@ -1,4 +1,4 @@
-"""Testy parsowania providera Claude (na zapisanych fixture'ach JSON)."""
+"""Claude provider parsing tests (against saved JSON fixtures)."""
 
 from __future__ import annotations
 

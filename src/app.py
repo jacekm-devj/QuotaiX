@@ -1,4 +1,4 @@
-"""Kontroler aplikacji: składa settings + poller + tray (+ widget od etapu 3)."""
+"""Application controller: wires settings + poller + tray (+ widget since stage 3)."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ INTERVAL_CHOICES_S = (30, 60, 120, 300, 600)
 
 
 class QuotaixApp:
-    """Trzyma cały stan aplikacji i reaguje na sygnały pollera oraz menu."""
+    """Holds all application state and reacts to poller and menu signals."""
 
     def __init__(self, app: QApplication) -> None:
         self._app = app
@@ -56,15 +56,15 @@ class QuotaixApp:
         self._poller.poll_failed.connect(self._on_poll_failed)
         self._poller.start()
 
-        # Licznik aktywnych sesji Claude Code (etap 6) — tani odczyt
-        # lokalnego pliku, więc może chodzić częściej niż poll sieci.
+        # Active Claude Code session counter (stage 6) — a cheap local file
+        # read, so it can run more often than the network poll.
         self._sessions_timer = QTimer()
         self._sessions_timer.setInterval(10_000)
         self._sessions_timer.timeout.connect(self._update_sessions_count)
         self._sessions_timer.start()
         self._update_sessions_count()
 
-    # -- providery -------------------------------------------------------
+    # -- providers -------------------------------------------------------
 
     def _enabled_providers(self) -> list[Provider]:
         providers: list[Provider] = []
@@ -74,16 +74,16 @@ class QuotaixApp:
             providers.append(CodexProvider())
         return providers
 
-    # -- menu kontekstowe (SPEC pkt 5) ------------------------------------
+    # -- context menu (SPEC item 5) ---------------------------------------
 
     def _build_menu(self) -> QMenu:
         menu = QMenu()
 
-        refresh = QAction("Odśwież", menu)
+        refresh = QAction("Refresh", menu)
         refresh.triggered.connect(lambda: self._poller.request_refresh())
         menu.addAction(refresh)
 
-        models = menu.addMenu("Modele")
+        models = menu.addMenu("Models")
         self._claude_action = QAction("Claude Code", models, checkable=True)
         self._claude_action.setChecked(self._settings.claude_enabled)
         self._claude_action.toggled.connect(partial(self._set_provider_enabled, "claude"))
@@ -93,7 +93,7 @@ class QuotaixApp:
         self._codex_action.toggled.connect(partial(self._set_provider_enabled, "codex"))
         models.addAction(self._codex_action)
 
-        intervals = menu.addMenu("Częstotliwość odświeżania")
+        intervals = menu.addMenu("Refresh interval")
         group = QActionGroup(intervals)
         group.setExclusive(True)
         for seconds in INTERVAL_CHOICES_S:
@@ -108,17 +108,17 @@ class QuotaixApp:
         self._monitor_menu.aboutToShow.connect(self._rebuild_monitor_menu)
         self._rebuild_monitor_menu()
 
-        self._autostart_action = QAction("Start z Windows", menu, checkable=True)
+        self._autostart_action = QAction("Start with Windows", menu, checkable=True)
         self._autostart_action.setChecked(self._settings.autostart)
         self._autostart_action.toggled.connect(self._set_autostart)
         menu.addAction(self._autostart_action)
 
-        reset_position = QAction("Reset pozycji", menu)
+        reset_position = QAction("Reset position", menu)
         reset_position.triggered.connect(self._reset_widget_position)
         menu.addAction(reset_position)
 
         menu.addSeparator()
-        quit_action = QAction("Zakończ", menu)
+        quit_action = QAction("Quit", menu)
         quit_action.triggered.connect(self.quit)
         menu.addAction(quit_action)
 
@@ -142,14 +142,14 @@ class QuotaixApp:
                 tray.hide()
                 del self._trays[name]
 
-    # -- akcje menu --------------------------------------------------------
+    # -- menu actions ------------------------------------------------------
 
     def _set_provider_enabled(self, name: str, enabled: bool) -> None:
         if name == "claude":
             self._settings.claude_enabled = enabled
         else:
             self._settings.codex_enabled = enabled
-        # Nie pozwól wyłączyć obu — apka nie miałaby czego pokazywać.
+        # Do not let both be turned off — the app would have nothing to show.
         if not self._settings.claude_enabled and not self._settings.codex_enabled:
             if name == "claude":
                 self._settings.codex_enabled = True
@@ -168,14 +168,14 @@ class QuotaixApp:
         self._poller.set_interval(seconds)
 
     def _rebuild_monitor_menu(self) -> None:
-        """Lista monitorów budowana przy każdym otwarciu (hot-plug)."""
+        """Rebuild the monitor list every time the menu opens (hot-plug)."""
         self._monitor_menu.clear()
         group = QActionGroup(self._monitor_menu)
         group.setExclusive(True)
         taskbars = win32_taskbar.find_taskbars()
         count = max(1, len(taskbars))
         for index in range(count):
-            label = "Główny" if index == 0 else f"Monitor {index + 1}"
+            label = "Primary" if index == 0 else f"Monitor {index + 1}"
             action = QAction(label, self._monitor_menu, checkable=True)
             action.setChecked(index == self._settings.monitor_index)
             action.triggered.connect(partial(self._set_monitor, index))
@@ -184,7 +184,7 @@ class QuotaixApp:
 
     def _set_monitor(self, index: int) -> None:
         self._settings.monitor_index = index
-        # Zmiana monitora unieważnia ręcznie zapisaną pozycję.
+        # Changing the monitor invalidates the manually saved position.
         self._settings.widget_x = None
         self._settings.widget_y = None
         settings_mod.save(self._settings)
@@ -195,7 +195,7 @@ class QuotaixApp:
         if autostart_mod.set_autostart(enabled) or not enabled:
             self._settings.autostart = enabled
         else:
-            # Wpis do rejestru nie powiódł się — cofnij przełącznik.
+            # Writing the registry entry failed — revert the toggle.
             self._settings.autostart = False
             self._autostart_action.setChecked(False)
         settings_mod.save(self._settings)
@@ -207,7 +207,7 @@ class QuotaixApp:
         if self._widget is not None:
             self._widget.reposition_to_default()
 
-    # -- widget (etap 3) ---------------------------------------------------
+    # -- widget (stage 3) --------------------------------------------------
 
     def _on_widget_position_changed(self, x: int, y: int) -> None:
         self._settings.widget_x = x
@@ -237,7 +237,7 @@ class QuotaixApp:
             len(sessions) if sessions is not None else None
         )
 
-    # -- sygnały pollera -----------------------------------------------------
+    # -- poller signals ------------------------------------------------------
 
     def _on_snapshot(self, provider_name: str, snapshot: UsageSnapshot) -> None:
         self._snapshots[provider_name] = snapshot
@@ -253,7 +253,7 @@ class QuotaixApp:
         if self._widget is not None:
             self._widget.show_error(provider_name, error)
 
-    # -- cykl życia ----------------------------------------------------------
+    # -- lifecycle -----------------------------------------------------------
 
     def quit(self) -> None:
         self._poller.stop()
@@ -263,7 +263,7 @@ class QuotaixApp:
 def run() -> int:
     import sys
 
-    # Per-monitor DPI awareness MUSI być ustawiona przed startem Qt.
+    # Per-monitor DPI awareness MUST be set before Qt starts.
     win32_taskbar.ensure_dpi_awareness()
 
     app = QApplication(sys.argv)
@@ -271,7 +271,7 @@ def run() -> int:
     app.setQuitOnLastWindowClosed(False)
 
     if not QSystemTrayIcon.isSystemTrayAvailable():
-        print("Brak obszaru powiadomień (tray) — nie mogę wystartować.")
+        print("No notification area (tray) available — cannot start.")
         return 1
 
     controller = QuotaixApp(app)

@@ -1,18 +1,18 @@
-"""Integracja win32 z paskiem zadań Windows.
+"""Win32 integration with the Windows taskbar.
 
-Odpowiada za:
-* DPI-awareness procesu (per-monitor) — wołane PRZED startem Qt,
-* znalezienie paska zadań (``Shell_TrayWnd`` na monitorze głównym,
-  ``Shell_SecondaryTrayWnd`` na pozostałych) i jego prostokąta,
-* znalezienie wolnego miejsca na pasku (między listą okien a zegarem),
-* style okna widgetu: ``WS_EX_TOOLWINDOW`` (poza Alt+Tab) i
-  ``WS_EX_NOACTIVATE`` (nie kradnie fokusu),
-* opcjonalne osadzenie widgetu w pasku przez ``SetParent`` (flaga
-  ``attach_to_taskbar`` w settings; zalecane tylko na Win10),
-* wykrycie restartu ``explorer.exe`` (uchwyt paska przestaje istnieć).
+Responsible for:
+* per-monitor DPI awareness of the process — called BEFORE Qt starts,
+* locating the taskbar (``Shell_TrayWnd`` on the primary monitor,
+  ``Shell_SecondaryTrayWnd`` on the others) and its rectangle,
+* finding free space on the taskbar (between the window list and the clock),
+* widget window styles: ``WS_EX_TOOLWINDOW`` (out of Alt+Tab) and
+  ``WS_EX_NOACTIVATE`` (does not steal focus),
+* optionally embedding the widget in the taskbar via ``SetParent`` (the
+  ``attach_to_taskbar`` setting; recommended on Win10 only),
+* detecting an ``explorer.exe`` restart (the taskbar handle stops existing).
 
-Moduł importuje się bezpiecznie na innych systemach (funkcje zwracają
-None/noop) — dzięki temu logika i testy działają na macOS/Linux w dev.
+The module imports safely on other systems (functions return None/no-op) —
+which keeps the logic and the tests runnable on macOS/Linux during dev.
 """
 
 from __future__ import annotations
@@ -30,12 +30,12 @@ if IS_WINDOWS:
 
     import win32con
     import win32gui
-else:  # pragma: no cover - gałąź dev na nie-Windows
+else:  # pragma: no cover - dev branch on non-Windows
     ctypes = None  # type: ignore[assignment]
     win32con = None  # type: ignore[assignment]
     win32gui = None  # type: ignore[assignment]
 
-#: komunikat Windows o zmianie rozdzielczości / układu monitorów
+#: Windows message about a resolution / monitor layout change
 WM_DISPLAYCHANGE = 0x007E
 
 
@@ -57,7 +57,7 @@ class Rect:
 
 @dataclass(frozen=True)
 class TaskbarInfo:
-    """Jeden pasek zadań (główny albo na dodatkowym monitorze)."""
+    """A single taskbar (primary, or one on a secondary monitor)."""
 
     hwnd: int
     rect: Rect
@@ -69,12 +69,12 @@ class TaskbarInfo:
 
 
 def ensure_dpi_awareness() -> None:
-    """Ustawia per-monitor DPI awareness. Wołać PRZED utworzeniem QApplication.
+    """Set per-monitor DPI awareness. Call BEFORE creating the QApplication.
 
-    Qt 6 sam ustawia Per-Monitor V2, ale jawne wywołanie gwarantuje poprawne
-    prostokąty z win32 API także gdyby Qt zmienił domyślne zachowanie.
-    Gdy proces ma już ustawioną świadomość DPI, wywołanie jest ignorowane
-    (E_ACCESSDENIED) — to oczekiwane.
+    Qt 6 sets Per-Monitor V2 itself, but calling this explicitly guarantees
+    correct rectangles from the win32 API even if Qt were to change its
+    default behaviour. When the process already has DPI awareness set, the
+    call is ignored (E_ACCESSDENIED) — that is expected.
     """
     if not IS_WINDOWS:
         return
@@ -85,7 +85,7 @@ def ensure_dpi_awareness() -> None:
         try:
             ctypes.windll.user32.SetProcessDPIAware()
         except OSError:
-            log.warning("nie udało się ustawić DPI awareness")
+            log.warning("could not set DPI awareness")
 
 
 def _window_rect(hwnd: int) -> Rect | None:
@@ -97,7 +97,7 @@ def _window_rect(hwnd: int) -> Rect | None:
 
 
 def find_taskbars() -> list[TaskbarInfo]:
-    """Wszystkie paski zadań: główny + paski dodatkowych monitorów."""
+    """Return all taskbars: the primary one plus secondary monitors' bars."""
     if not IS_WINDOWS:
         return []
     taskbars: list[TaskbarInfo] = []
@@ -128,7 +128,7 @@ def primary_taskbar() -> TaskbarInfo | None:
 
 
 def taskbar_for_monitor(monitor_index: int) -> TaskbarInfo | None:
-    """Pasek zadań monitora o podanym indeksie (0 = główny)."""
+    """Return the taskbar of the monitor at the given index (0 = primary)."""
     taskbars = find_taskbars()
     if not taskbars:
         return None
@@ -141,7 +141,7 @@ def taskbar_for_monitor(monitor_index: int) -> TaskbarInfo | None:
 
 
 def tray_notify_rect(taskbar_hwnd: int) -> Rect | None:
-    """Prostokąt obszaru powiadomień (zegar + ikony) danego paska."""
+    """Return the notification area rectangle (clock + icons) of a taskbar."""
     if not IS_WINDOWS:
         return None
     child = win32gui.FindWindowEx(taskbar_hwnd, 0, "TrayNotifyWnd", None)
@@ -153,10 +153,10 @@ def tray_notify_rect(taskbar_hwnd: int) -> Rect | None:
 def default_widget_position(
     taskbar: TaskbarInfo, widget_width: int, widget_height: int, margin: int = 8
 ) -> tuple[int, int]:
-    """Domyślna pozycja widgetu: na pasku, tuż na lewo od obszaru powiadomień
-    (tam zwykle jest wolne miejsce), wycentrowany w pionie.
+    """Return the widget's default position: on the taskbar, just left of the
+    notification area (usually free space), vertically centred.
 
-    Dla paska pionowego — nad dolną krawędzią paska.
+    For a vertical taskbar — above the bar's bottom edge.
     """
     rect = taskbar.rect
     if taskbar.is_horizontal:
@@ -171,14 +171,14 @@ def default_widget_position(
 
 
 def is_window_alive(hwnd: int) -> bool:
-    """Czy uchwyt okna wciąż istnieje (False po restarcie explorer.exe)."""
+    """Return whether the window handle still exists (False after an explorer.exe restart)."""
     if not IS_WINDOWS or not hwnd:
         return False
     return bool(win32gui.IsWindow(hwnd))
 
 
 def apply_tool_window_style(hwnd: int) -> None:
-    """WS_EX_TOOLWINDOW (poza Alt+Tab) + WS_EX_NOACTIVATE (nie kradnie fokusu)."""
+    """WS_EX_TOOLWINDOW (out of Alt+Tab) + WS_EX_NOACTIVATE (does not steal focus)."""
     if not IS_WINDOWS or not hwnd:
         return
     style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
@@ -188,7 +188,7 @@ def apply_tool_window_style(hwnd: int) -> None:
 
 
 def make_topmost(hwnd: int) -> None:
-    """Wymusza pozycję nad paskiem zadań (tryb overlay)."""
+    """Force the window above the taskbar (overlay mode)."""
     if not IS_WINDOWS or not hwnd:
         return
     try:
@@ -202,20 +202,20 @@ def make_topmost(hwnd: int) -> None:
             win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE,
         )
     except win32gui.error:
-        log.debug("SetWindowPos TOPMOST nieudane", exc_info=True)
+        log.debug("SetWindowPos TOPMOST failed", exc_info=True)
 
 
 def attach_to_taskbar(widget_hwnd: int, taskbar_hwnd: int) -> bool:
-    """Osadza widget w Shell_TrayWnd przez SetParent (tryb eksperymentalny,
-    flaga ``attach_to_taskbar``; działa dobrze na Win10, na Win11 zostaw
-    overlay). Zwraca True przy sukcesie."""
+    """Embed the widget in Shell_TrayWnd via SetParent (experimental mode, the
+    ``attach_to_taskbar`` setting; works well on Win10, on Win11 stay with the
+    overlay). Return True on success."""
     if not IS_WINDOWS or not widget_hwnd or not taskbar_hwnd:
         return False
     try:
         win32gui.SetParent(widget_hwnd, taskbar_hwnd)
         return True
     except win32gui.error:
-        log.warning("SetParent do paska zadań nieudany — zostaję przy overlay")
+        log.warning("SetParent to the taskbar failed — staying with the overlay")
         return False
 
 
@@ -225,11 +225,11 @@ def detach_from_taskbar(widget_hwnd: int) -> None:
     try:
         win32gui.SetParent(widget_hwnd, 0)
     except win32gui.error:
-        log.debug("SetParent(NULL) nieudane", exc_info=True)
+        log.debug("SetParent(NULL) failed", exc_info=True)
 
 
 def screen_to_taskbar_client(taskbar_hwnd: int, x: int, y: int) -> tuple[int, int]:
-    """Przelicza współrzędne ekranowe na klienckie paska (dla trybu SetParent)."""
+    """Convert screen coordinates to the taskbar's client ones (for SetParent mode)."""
     if not IS_WINDOWS:
         return x, y
     try:

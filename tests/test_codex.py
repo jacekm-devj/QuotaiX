@@ -1,4 +1,4 @@
-"""Testy parsowania providera Codex (na zapisanych fixture'ach JSON)."""
+"""Codex provider parsing tests (against saved JSON fixtures)."""
 
 from __future__ import annotations
 

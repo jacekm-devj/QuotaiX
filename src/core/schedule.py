@@ -1,4 +1,4 @@
-"""Czysta logika harmonogramu odpytywania (bez Qt — testowalna i przenośna)."""
+"""Pure polling schedule logic (no Qt — testable and portable)."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ MAX_BACKOFF_S = 900.0
 
 
 def compute_backoff(consecutive_failures: int, base_interval_s: float) -> float:
-    """Odstęp do następnej próby po serii błędów.
+    """Return the delay before the next attempt after a run of failures.
 
-    0 błędów -> zwykły interwał; potem 2x, 4x, 8x... aż do MAX_BACKOFF_S.
+    0 failures -> the normal interval; then 2x, 4x, 8x... up to MAX_BACKOFF_S.
     """
     if consecutive_failures <= 0:
         return base_interval_s
@@ -23,11 +23,11 @@ def compute_backoff(consecutive_failures: int, base_interval_s: float) -> float:
 
 @dataclass
 class ProviderSchedule:
-    """Stan harmonogramu jednego providera."""
+    """Schedule state of a single provider."""
 
     provider: "Provider"
     consecutive_failures: int = 0
-    next_poll_at: float = 0.0  # time.monotonic(); 0 = od razu
+    next_poll_at: float = 0.0  # time.monotonic(); 0 = immediately
 
     def record_success(self, base_interval_s: float, now: float) -> None:
         self.consecutive_failures = 0

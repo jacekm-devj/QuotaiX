@@ -17,7 +17,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test dependencies
-        # Testy jednostkowe nie wymagają PySide6/pywin32 — tylko czysta logika.
+        # The unit tests need no PySide6/pywin32 — pure logic only.
         run: pip install requests pytest
       - name: Run tests
         run: python -m pytest tests/ -v

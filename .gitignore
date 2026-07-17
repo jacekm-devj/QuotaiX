@@ -9,3 +9,18 @@ dist/
 .pytest_cache/
 .coverage
 quotaix.log
+
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+### AI ###
+.aiassistant
+.junie
+.claude
+.altar/tasks
+.altar/resources
+.altar/docs/config.yml

@@ -1,15 +1,15 @@
-"""Widget-okno nad paskiem zadań: paski 5h/7d per provider + odliczanie.
+"""Widget window above the taskbar: 5h/7d bars per provider + countdowns.
 
-Podejście podstawowe: **overlay** — frameless okno topmost pozycjonowane na
-pasku zadań. Za flagą ``attach_to_taskbar`` w settings: osadzenie w
-``Shell_TrayWnd`` przez SetParent (Win10).
+Primary approach: **overlay** — a frameless topmost window positioned over
+the taskbar. Behind the ``attach_to_taskbar`` setting: embedding in
+``Shell_TrayWnd`` via SetParent (Win10).
 
-Odporność (SPEC etap 3):
-* ``WM_DISPLAYCHANGE`` (nativeEvent) — zmiana rozdzielczości/monitorów
-  repozycjonuje widget,
-* watchdog QTimer wykrywa restart ``explorer.exe`` (uchwyt paska znika)
-  i osadza widget ponownie,
-* przeciąganie myszą z zapisem pozycji w settings.
+Resilience (SPEC stage 3):
+* ``WM_DISPLAYCHANGE`` (nativeEvent) — a resolution/monitor change
+  repositions the widget,
+* a QTimer watchdog detects an ``explorer.exe`` restart (the taskbar handle
+  disappears) and re-attaches the widget,
+* mouse dragging, saving the position to settings.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 PROVIDER_ORDER = ("claude", "codex")
 PROVIDER_LABELS = {"claude": "CC", "codex": "CX"}
 
-# Wymiary logiczne (Qt skaluje wg DPI monitora).
+# Logical dimensions (Qt scales them by the monitor's DPI).
 ROW_HEIGHT = 15
 PADDING = 5
 LABEL_WIDTH = 22
@@ -42,7 +42,7 @@ WATCHDOG_INTERVAL_MS = 5000
 
 
 class TaskbarWidget(QWidget):
-    """Kompaktowy pasek z limitami, projektowany pod wysokość paska zadań."""
+    """Compact limits bar, designed to fit the taskbar's height."""
 
     def __init__(
         self,
@@ -64,7 +64,7 @@ class TaskbarWidget(QWidget):
         self._on_position_changed = on_position_changed
         self._snapshots: dict[str, UsageSnapshot] = {}
         self._errors: dict[str, ProviderError] = {}
-        self._sessions_count: int | None = None  # etap 6
+        self._sessions_count: int | None = None  # stage 6
         self._drag_offset: QPoint | None = None
         self._dragged = False
         self._taskbar_hwnd = 0
@@ -77,7 +77,7 @@ class TaskbarWidget(QWidget):
         self._watchdog.timeout.connect(self._watchdog_tick)
         self._watchdog.start()
 
-    # -- rozmiar / pozycja -------------------------------------------------
+    # -- size / position ---------------------------------------------------
 
     def _enabled_providers(self) -> list[str]:
         enabled = []
@@ -99,7 +99,7 @@ class TaskbarWidget(QWidget):
         self.setFixedSize(width, height)
 
     def apply_window_integration(self) -> None:
-        """Style win32 + pozycjonowanie. Wołać po pierwszym show()."""
+        """Win32 styles + positioning. Call after the first show()."""
         hwnd = int(self.winId())
         win32_taskbar.apply_tool_window_style(hwnd)
         taskbar = win32_taskbar.taskbar_for_monitor(self._settings.monitor_index)
@@ -124,7 +124,7 @@ class TaskbarWidget(QWidget):
     def reposition_to_default(self) -> None:
         taskbar = win32_taskbar.taskbar_for_monitor(self._settings.monitor_index)
         if taskbar is None:
-            # Dev na nie-Windows: prawy dolny róg obszaru roboczego.
+            # Dev on non-Windows: bottom-right corner of the work area.
             screen = self.screen()
             if screen is not None:
                 area = screen.availableGeometry()
@@ -142,34 +142,34 @@ class TaskbarWidget(QWidget):
         else:
             self.move(x, y)
 
-    # -- watchdog / zdarzenia systemowe -------------------------------------
+    # -- watchdog / system events -------------------------------------------
 
     def _watchdog_tick(self) -> None:
         if not win32_taskbar.IS_WINDOWS:
             return
         if self._taskbar_hwnd and win32_taskbar.is_window_alive(self._taskbar_hwnd):
             if not self._attached:
-                # Pasek potrafi wskoczyć nad overlay — dociskamy topmost.
+                # The taskbar can jump above the overlay — re-assert topmost.
                 win32_taskbar.make_topmost(int(self.winId()))
             return
-        # explorer.exe zrestartował się — pasek ma nowy uchwyt.
-        log.info("pasek zadań zniknął (restart explorera?) — ponowne osadzanie")
+        # explorer.exe restarted — the taskbar has a new handle.
+        log.info("taskbar disappeared (explorer restart?) — re-attaching")
         taskbar = win32_taskbar.taskbar_for_monitor(self._settings.monitor_index)
         if taskbar is None:
-            return  # explorer jeszcze wstaje; spróbujemy za 5 s
+            return  # explorer is still coming up; we will retry in 5 s
         self.apply_window_integration()
 
-    def nativeEvent(self, event_type, message):  # noqa: N802 - API Qt
+    def nativeEvent(self, event_type, message):  # noqa: N802 - Qt API
         if win32_taskbar.IS_WINDOWS and event_type == b"windows_generic_MSG":
             import ctypes.wintypes
 
             msg = ctypes.wintypes.MSG.from_address(int(message))
             if msg.message == win32_taskbar.WM_DISPLAYCHANGE:
-                log.info("WM_DISPLAYCHANGE — repozycjonuję widget")
+                log.info("WM_DISPLAYCHANGE — repositioning the widget")
                 QTimer.singleShot(500, self._restore_or_default_position)
         return super().nativeEvent(event_type, message)
 
-    # -- przeciąganie ---------------------------------------------------------
+    # -- dragging -------------------------------------------------------------
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -196,7 +196,7 @@ class TaskbarWidget(QWidget):
     def contextMenuEvent(self, event) -> None:
         self._menu.exec(event.globalPos())
 
-    # -- dane -------------------------------------------------------------------
+    # -- data -------------------------------------------------------------------
 
     def update_snapshots(
         self, snapshots: dict[str, UsageSnapshot], settings: Settings
@@ -213,13 +213,13 @@ class TaskbarWidget(QWidget):
         self.update()
 
     def set_sessions_count(self, count: int | None) -> None:
-        """Liczba aktywnych sesji Claude Code (etap 6); None = ukryj."""
+        """Set the number of active Claude Code sessions (stage 6); None = hide."""
         if count != self._sessions_count:
             self._sessions_count = count
             self._apply_size()
             self.update()
 
-    # -- rysowanie ----------------------------------------------------------------
+    # -- painting -----------------------------------------------------------------
 
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
@@ -272,9 +272,9 @@ class TaskbarWidget(QWidget):
 
         if error is not None and snapshot is None:
             text = (
-                "zaloguj się w CLI"
+                "sign in via CLI"
                 if isinstance(error, NoCredentialsError)
-                else "błąd — ponawiam"
+                else "error — retrying"
             )
             painter.setPen(QColor(theme.WIDGET_SUBTEXT))
             painter.drawText(
@@ -289,7 +289,7 @@ class TaskbarWidget(QWidget):
 
         session = snapshot.session if snapshot else UsageWindow()
         weekly = snapshot.weekly if snapshot else UsageWindow()
-        stale = error is not None  # mamy stare dane, ale ostatni poll zawiódł
+        stale = error is not None  # we have old data, but the last poll failed
         self._paint_usage_row(painter, x, PADDING, "5h", session, stale)
         self._paint_usage_row(painter, x, PADDING + ROW_HEIGHT, "7d", weekly, stale)
 

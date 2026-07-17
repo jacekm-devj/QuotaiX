@@ -1,21 +1,21 @@
-"""Wspólny interfejs providerów usage.
+"""Shared interface for usage providers.
 
-Ten moduł jest sercem logiki QuotaiX i celowo NIE zależy od Qt ani win32 —
-będzie przepisywany 1:1 do Swifta dla wersji iOS. Trzymaj tu wyłącznie
-czyste modele danych i kontrakt providera.
+This module is the heart of QuotaiX's logic and deliberately does NOT depend
+on Qt or win32 — it will be ported 1:1 to Swift for the iOS version. Keep
+only pure data models and the provider contract here.
 
-Kontrakt providera
-------------------
-Provider czyta lokalne credentiale CLI (nigdy ich nie zapisuje), odpytuje
-endpoint usage swojego dostawcy i zwraca ``UsageSnapshot``:
+Provider contract
+-----------------
+A provider reads the local CLI credentials (never writes them), queries its
+vendor's usage endpoint and returns a ``UsageSnapshot``:
 
-* ``session`` — krótkie okno rozliczeniowe (Claude: 5h, Codex: okno sesyjne),
-* ``weekly`` — długie okno (Claude: 7 dni, Codex: tygodniowe),
-* każde okno ma procent zużycia 0–100 i moment resetu (UTC).
+* ``session`` — the short billing window (Claude: 5h, Codex: session window),
+* ``weekly`` — the long window (Claude: 7 days, Codex: weekly),
+* each window carries a 0–100 usage percentage and a reset time (UTC).
 
-Błędy sygnalizowane są wyjątkami z hierarchii ``ProviderError`` — UI mapuje
-je na stany widgetu ("zaloguj się", "?", retry z backoffem), nigdy nie
-crashuje.
+Errors are signalled with exceptions from the ``ProviderError`` hierarchy —
+the UI maps them onto widget states ("sign in", "?", retry with backoff) and
+never crashes.
 """
 
 from __future__ import annotations
@@ -27,45 +27,45 @@ from typing import Any
 
 
 class ProviderError(Exception):
-    """Bazowy błąd providera. Komunikat NIE może zawierać sekretów."""
+    """Base provider error. The message MUST NOT contain secrets."""
 
 
 class NoCredentialsError(ProviderError):
-    """Brak pliku credentiali — użytkownik nie zalogował się w CLI."""
+    """Credentials file missing — the user has not signed in to the CLI."""
 
 
 class AuthRequiredError(ProviderError):
-    """Endpoint odrzucił token (401/403) — wymagane ponowne logowanie."""
+    """Endpoint rejected the token (401/403) — signing in again is required."""
 
 
 class TokenExpiredError(ProviderError):
-    """Token wygasł i nie udało się go odświeżyć przez lokalne CLI."""
+    """Token expired and the local CLI failed to refresh it."""
 
 
 class RequestFailedError(ProviderError):
-    """Błąd sieci albo nieparsowalna odpowiedź."""
+    """Network error or unparsable response."""
 
 
 @dataclass(frozen=True)
 class UsageWindow:
-    """Jedno okno rozliczeniowe (np. 5h albo 7d).
+    """A single billing window (e.g. 5h or 7d).
 
-    percent   – zużycie okna w procentach (0.0–100.0); None = brak danych
-    resets_at – moment resetu okna w UTC; None = endpoint nie podał
+    percent   – window usage in percent (0.0–100.0); None = no data
+    resets_at – window reset time in UTC; None = not reported by the endpoint
     """
 
     percent: float | None = None
     resets_at: datetime | None = None
 
     def remaining(self, now: datetime | None = None) -> float | None:
-        """Sekundy do resetu okna (0 jeśli reset już minął), None gdy brak danych."""
+        """Return seconds until reset (0 once past), None when no data."""
         if self.resets_at is None:
             return None
         now = now or datetime.now(timezone.utc)
         return max(0.0, (self.resets_at - now).total_seconds())
 
     def countdown_text(self, now: datetime | None = None) -> str:
-        """Odliczanie ``hh:mm`` do resetu; pusty string gdy brak danych."""
+        """Return an ``hh:mm`` countdown to reset; empty string when no data."""
         secs = self.remaining(now)
         if secs is None:
             return ""
@@ -76,41 +76,42 @@ class UsageWindow:
 
 @dataclass(frozen=True)
 class UsageSnapshot:
-    """Pełny odczyt limitów jednego providera w jednym momencie."""
+    """A complete reading of one provider's limits at a point in time."""
 
-    provider: str  # identyfikator: "claude" | "codex"
+    provider: str  # identifier: "claude" | "codex"
     session: UsageWindow = field(default_factory=UsageWindow)
     weekly: UsageWindow = field(default_factory=UsageWindow)
     fetched_at: datetime = field(
         default_factory=lambda: datetime.now(timezone.utc)
     )
-    raw: dict[str, Any] | None = None  # surowa odpowiedź do --diagnose
+    raw: dict[str, Any] | None = None  # raw response, for --diagnose
 
 
 class Provider(abc.ABC):
-    """Interfejs providera usage."""
+    """Usage provider interface."""
 
-    #: identyfikator techniczny ("claude", "codex")
+    #: technical identifier ("claude", "codex")
     name: str
-    #: nazwa pokazywana w UI ("Claude Code", "Codex")
+    #: name shown in the UI ("Claude Code", "Codex")
     display_name: str
 
     @abc.abstractmethod
     def fetch(self) -> UsageSnapshot:
-        """Pobierz aktualny stan limitów.
+        """Fetch the current limit state.
 
         Raises:
-            NoCredentialsError: brak pliku credentiali (niezalogowany).
-            AuthRequiredError: token odrzucony, refresh przez CLI nie pomógł.
-            TokenExpiredError: token wygasł i nie dało się go odświeżyć.
-            RequestFailedError: błąd sieci / parsowania.
+            NoCredentialsError: credentials file missing (not signed in).
+            AuthRequiredError: token rejected, CLI refresh did not help.
+            TokenExpiredError: token expired and could not be refreshed.
+            RequestFailedError: network or parsing error.
         """
 
 
 def parse_iso8601(value: str | None) -> datetime | None:
-    """Parsuje timestamp ISO 8601 (np. ``2026-03-05T08:00:00.321598+00:00``).
+    """Parse an ISO 8601 timestamp (e.g. ``2026-03-05T08:00:00.321598+00:00``).
 
-    Zwraca datetime w UTC albo None. Wartość bez strefy traktujemy jako UTC.
+    Return a datetime in UTC, or None. A value without a timezone is treated
+    as UTC.
     """
     if not value:
         return None
@@ -124,7 +125,7 @@ def parse_iso8601(value: str | None) -> datetime | None:
 
 
 def parse_unix_timestamp(value: int | float | None) -> datetime | None:
-    """Unix epoch (sekundy) -> datetime UTC; None dla braku/ujemnych wartości."""
+    """Convert unix epoch (seconds) to a UTC datetime; None when missing/negative."""
     if value is None or value < 0:
         return None
     return datetime.fromtimestamp(value, tz=timezone.utc)

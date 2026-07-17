@@ -1,8 +1,9 @@
-"""Ikony w trayu — jedna na włączony provider, z badge % okna 5h.
+"""Tray icons — one per enabled provider, with a 5h-window % badge.
 
-Ikona jest rysowana dynamicznie QPainterem: kształt identyfikuje providera
-(Claude = zaokrąglony kwadrat, Codex = koło), kolor tła to kolor ostrzegawczy
-zużycia okna 5h, tekst to procent (bez znaku %) albo "?" przy błędzie.
+The icon is drawn dynamically with QPainter: the shape identifies the
+provider (Claude = rounded square, Codex = circle), the background colour is
+the 5h window's warning colour, and the text is the percentage (without the %
+sign) or "?" on error.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ def _badge_text(percent: float | None) -> str:
 
 
 def render_badge_icon(percent: float | None, shape: str) -> QIcon:
-    """Rysuje ikonę tray: kształt providera + badge z procentem okna 5h."""
+    """Draw the tray icon: the provider shape plus a 5h-window % badge."""
     pixmap = QPixmap(ICON_SIZE, ICON_SIZE)
     pixmap.fill(Qt.GlobalColor.transparent)
 
@@ -54,15 +55,15 @@ def render_badge_icon(percent: float | None, shape: str) -> QIcon:
 
 def _tooltip_line(label: str, percent: float | None, countdown: str) -> str:
     if percent is None:
-        return f"{label}: brak danych"
-    suffix = f", reset za {countdown}" if countdown else ""
+        return f"{label}: no data"
+    suffix = f", resets in {countdown}" if countdown else ""
     return f"{label}: {percent:.0f}%{suffix}"
 
 
 class ProviderTrayIcon(QSystemTrayIcon):
-    """Ikona tray jednego providera."""
+    """Tray icon of a single provider."""
 
-    #: kształt ikony per provider (identyfikacja wzrokowa)
+    #: icon shape per provider (visual identification)
     SHAPES = {"claude": "square", "codex": "circle"}
 
     def __init__(
@@ -83,14 +84,14 @@ class ProviderTrayIcon(QSystemTrayIcon):
         self.update_snapshot(None)
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
-        # Lewy klik = pokaż/ukryj widget paska (SPEC pkt 4).
+        # Left click = show/hide the taskbar widget (SPEC item 4).
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
             self._on_toggle_widget()
 
     def update_snapshot(self, snapshot: UsageSnapshot | None) -> None:
         if snapshot is None:
             self.setIcon(render_badge_icon(None, self._shape))
-            self.setToolTip(f"{self._display_name}: ładowanie…")
+            self.setToolTip(f"{self._display_name}: loading…")
             return
         session, weekly = snapshot.session, snapshot.weekly
         self.setIcon(render_badge_icon(session.percent, self._shape))
@@ -105,7 +106,7 @@ class ProviderTrayIcon(QSystemTrayIcon):
         self.setIcon(render_badge_icon(None, self._shape))
         if isinstance(error, NoCredentialsError):
             self.setToolTip(
-                f"{self._display_name}: zaloguj się w {self._provider_name} CLI"
+                f"{self._display_name}: sign in via the {self._provider_name} CLI"
             )
         else:
-            self.setToolTip(f"{self._display_name}: błąd — {error}")
+            self.setToolTip(f"{self._display_name}: error — {error}")

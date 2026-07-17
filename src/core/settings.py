@@ -1,7 +1,7 @@
-"""Ustawienia aplikacji — %APPDATA%/QuotaiX/settings.json.
+"""Application settings — %APPDATA%/QuotaiX/settings.json.
 
-Na systemach innych niż Windows (dev/testy) używany jest
-``~/.config/QuotaiX/settings.json``.
+On systems other than Windows (dev/tests) ``~/.config/QuotaiX/settings.json``
+is used instead.
 """
 
 from __future__ import annotations
@@ -33,24 +33,24 @@ def settings_path() -> Path:
 
 @dataclass
 class Settings:
-    """Wszystkie trwałe ustawienia. Nowe pola dodawaj z wartością domyślną —
-    load() ignoruje nieznane klucze i uzupełnia brakujące, więc plik ze
-    starszej wersji zawsze się wczyta."""
+    """All persisted settings. Add new fields with a default value —
+    load() ignores unknown keys and fills in missing ones, so a file from an
+    older version always loads."""
 
     refresh_interval_s: int = 60
     claude_enabled: bool = True
     codex_enabled: bool = True
     autostart: bool = False
     widget_visible: bool = True
-    # Pozycja widgetu (px, współrzędne wirtualnego pulpitu); None = auto.
+    # Widget position (px, virtual desktop coordinates); None = auto.
     widget_x: int | None = None
     widget_y: int | None = None
-    # Indeks monitora dla auto-pozycji widgetu (0 = główny).
+    # Monitor index used for the widget's auto position (0 = primary).
     monitor_index: int = 0
-    # Eksperymentalnie: osadź widget w Shell_TrayWnd przez SetParent
-    # (Win10; na Win11 zostaw False = overlay). Patrz SPEC etap 3.
+    # Experimental: embed the widget in Shell_TrayWnd via SetParent
+    # (Win10; on Win11 leave False = overlay). See SPEC stage 3.
     attach_to_taskbar: bool = False
-    # Pokazuj liczbę aktywnych sesji Claude Code (etap 6).
+    # Show the number of active Claude Code sessions (stage 6).
     show_sessions: bool = True
 
     def clamped_interval(self) -> int:
@@ -58,7 +58,7 @@ class Settings:
 
 
 def load(path: Path | None = None) -> Settings:
-    """Wczytuje ustawienia; przy braku/uszkodzeniu pliku zwraca domyślne."""
+    """Load settings; return defaults when the file is missing or corrupt."""
     path = path or settings_path()
     try:
         raw: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
@@ -69,12 +69,12 @@ def load(path: Path | None = None) -> Settings:
     try:
         return Settings(**kwargs)
     except TypeError:
-        log.warning("settings.json ma nieprawidłowe typy — używam domyślnych")
+        log.warning("settings.json has invalid types — using defaults")
         return Settings()
 
 
 def save(settings: Settings, path: Path | None = None) -> None:
-    """Zapis atomowy (tmp + replace), żeby crash nie zostawił pustego pliku."""
+    """Write atomically (tmp + replace) so a crash cannot leave an empty file."""
     path = path or settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")

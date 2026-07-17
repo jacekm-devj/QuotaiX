@@ -1,9 +1,9 @@
-"""Entrypoint QuotaiX.
+"""QuotaiX entrypoint.
 
-Uruchamianie:
-    python -m src.main            # pełny widget (etapy 2-3)
-    python -m src.main --cli      # jednorazowy wydruk limitów w konsoli
-    python -m src.main --diagnose # dodatkowo szczegółowy log diagnostyczny
+Usage:
+    python -m src.main            # full widget (stages 2-3)
+    python -m src.main --cli      # one-shot print of the limits in the console
+    python -m src.main --diagnose # additionally, a detailed diagnostic log
 """
 
 from __future__ import annotations
@@ -43,25 +43,25 @@ def format_snapshot(snapshot: UsageSnapshot, display_name: str) -> str:
     lines = [f"{display_name}:"]
     for label, window in (("5h ", snapshot.session), ("7d ", snapshot.weekly)):
         if window.percent is None:
-            lines.append(f"  {label}: brak danych")
+            lines.append(f"  {label}: no data")
             continue
         countdown = window.countdown_text()
-        reset_info = f"  (reset za {countdown})" if countdown else ""
+        reset_info = f"  (resets in {countdown})" if countdown else ""
         lines.append(f"  {label}: {window.percent:5.1f}%{reset_info}")
     return "\n".join(lines)
 
 
 def run_cli() -> int:
-    """Jednorazowy wydruk limitów obu providerów (etap 1)."""
+    """Print both providers' limits once (stage 1)."""
     providers: list[Provider] = [ClaudeProvider(), CodexProvider()]
     exit_code = 0
     for provider in providers:
         try:
             snapshot = provider.fetch()
         except NoCredentialsError as error:
-            print(f"{provider.display_name}: niezalogowany ({error})")
+            print(f"{provider.display_name}: not signed in ({error})")
         except ProviderError as error:
-            print(f"{provider.display_name}: błąd — {error}")
+            print(f"{provider.display_name}: error — {error}")
             exit_code = 1
         else:
             print(format_snapshot(snapshot, provider.display_name))
@@ -69,19 +69,19 @@ def run_cli() -> int:
 
 
 def run_gui() -> int:
-    """Pełna aplikacja: tray + widget paska zadań."""
+    """Full application: tray icons + taskbar widget."""
     try:
-        from .app import run  # import lokalny — PySide6 tylko w trybie GUI
+        from .app import run  # local import — PySide6 only in GUI mode
     except ModuleNotFoundError as error:
-        print(f"Tryb GUI niedostępny ({error}); użyj --cli albo doinstaluj zależności.")
+        print(f"GUI mode unavailable ({error}); use --cli or install the dependencies.")
         return 2
     return run()
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="quotaix", description="QuotaiX — limity Claude/Codex")
-    parser.add_argument("--cli", action="store_true", help="jednorazowy wydruk limitów w konsoli")
-    parser.add_argument("--diagnose", action="store_true", help="szczegółowy log diagnostyczny")
+    parser = argparse.ArgumentParser(prog="quotaix", description="QuotaiX — Claude/Codex limits")
+    parser.add_argument("--cli", action="store_true", help="print the limits in the console once")
+    parser.add_argument("--diagnose", action="store_true", help="detailed diagnostic log")
     parser.add_argument(
         "--version", action="version", version=f"QuotaiX {__version__}"
     )

@@ -1,7 +1,7 @@
-"""Wątek odświeżający limity w tle (QThread) z backoffem przy błędach.
+"""Background thread refreshing the limits (QThread) with error backoff.
 
-Logika harmonogramu żyje w ``core.schedule`` (czysty Python, testowalny);
-QThread tylko ją napędza.
+The schedule logic lives in ``core.schedule`` (pure Python, testable);
+the QThread only drives it.
 """
 
 from __future__ import annotations
@@ -19,10 +19,11 @@ log = logging.getLogger(__name__)
 
 
 class Poller(QThread):
-    """Cyklicznie odpytuje włączone providery i emituje wyniki.
+    """Periodically query the enabled providers and emit the results.
 
-    Sygnały niosą (nazwa_providera, obiekt): UsageSnapshot przy sukcesie,
-    ProviderError przy porażce. Błędy nigdy nie propagują wyjątkiem do UI.
+    The signals carry (provider_name, object): a UsageSnapshot on success,
+    a ProviderError on failure. Errors never propagate to the UI as
+    exceptions.
     """
 
     snapshot_ready = Signal(str, object)  # (provider.name, UsageSnapshot)
@@ -36,7 +37,7 @@ class Poller(QThread):
         self._stopping = False
         self._lock = threading.Lock()
 
-    # -- sterowanie z wątku UI ------------------------------------------
+    # -- control from the UI thread -------------------------------------
 
     def set_interval(self, interval_s: int) -> None:
         with self._lock:
@@ -44,7 +45,7 @@ class Poller(QThread):
         self.request_refresh()
 
     def set_providers(self, providers: list[Provider]) -> None:
-        """Podmienia listę aktywnych providerów (włącz/wyłącz z menu)."""
+        """Swap the list of active providers (enable/disable from the menu)."""
         with self._lock:
             existing = {s.provider.name: s for s in self._schedules}
             self._schedules = [
@@ -55,7 +56,7 @@ class Poller(QThread):
         self.request_refresh()
 
     def request_refresh(self) -> None:
-        """Natychmiastowe odświeżenie (menu "Odśwież")."""
+        """Refresh immediately (the "Refresh" menu item)."""
         with self._lock:
             for schedule in self._schedules:
                 schedule.next_poll_at = 0.0
@@ -66,9 +67,9 @@ class Poller(QThread):
         self._wake.set()
         self.wait(5000)
 
-    # -- pętla wątku -----------------------------------------------------
+    # -- thread loop -----------------------------------------------------
 
-    def run(self) -> None:  # pragma: no cover - pętla wątku, logika w helperach
+    def run(self) -> None:  # pragma: no cover - thread loop, logic in helpers
         while not self._stopping:
             now = time.monotonic()
             with self._lock:
@@ -95,13 +96,13 @@ class Poller(QThread):
             snapshot: UsageSnapshot = provider.fetch()
         except ProviderError as error:
             schedule.record_failure(interval, time.monotonic())
-            log.warning("poll %s nieudany: %s", provider.name, error)
+            log.warning("poll %s failed: %s", provider.name, error)
             self.poll_failed.emit(provider.name, error)
-        except Exception:  # noqa: BLE001 - błąd nie może ubić wątku
+        except Exception:  # noqa: BLE001 - an error must not kill the thread
             schedule.record_failure(interval, time.monotonic())
-            log.exception("nieoczekiwany błąd poll %s", provider.name)
+            log.exception("unexpected error polling %s", provider.name)
             self.poll_failed.emit(
-                provider.name, ProviderError("nieoczekiwany błąd — szczegóły w logu")
+                provider.name, ProviderError("unexpected error — see the log for details")
             )
         else:
             schedule.record_success(interval, time.monotonic())

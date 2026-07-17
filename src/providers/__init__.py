@@ -1,4 +1,4 @@
-"""Providery usage — czysta logika bez zależności od UI (patrz base.py)."""
+"""Usage providers — pure logic with no UI dependencies (see base.py)."""
 
 from .base import (
     AuthRequiredError,

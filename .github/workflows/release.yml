@@ -1,10 +1,10 @@
 name: Release
 
-# Dwa sposoby wydania wersji (opisane w README, sekcja "Wydawanie nowej wersji"):
-#   1. Zakładka Actions -> Release -> "Run workflow" -> podaj wersję (np. 0.1.0).
-#      Workflow sam utworzy tag vX.Y.Z i release.
-#   2. Ręczne wypchnięcie taga: git tag v0.1.0 && git push origin v0.1.0
-# W obu wypadkach tag musi się zgadzać z __version__ w src/version.py.
+# Two ways to cut a release (described in the README, section "Releasing a new version"):
+#   1. Actions tab -> Release -> "Run workflow" -> enter the version (e.g. 0.1.0).
+#      The workflow creates the vX.Y.Z tag and the release itself.
+#   2. Push the tag manually: git tag v0.1.0 && git push origin v0.1.0
+# Either way, the tag must match __version__ in src/version.py.
 
 on:
   push:
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Numer wersji do wydania, bez prefiksu v (np. 0.1.0)"
+        description: "Version number to release, without the v prefix (e.g. 0.1.0)"
         required: true
         type: string
 
@@ -39,7 +39,7 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Wydawana wersja: ${TAG}"
+          echo "Releasing version: ${TAG}"
 
       - name: Verify tag matches src/version.py
         shell: bash
@@ -48,8 +48,8 @@ jobs:
           TAG_VERSION="${{ steps.tag.outputs.tag }}"
           TAG_VERSION="${TAG_VERSION#v}"
           if [ "$APP_VERSION" != "$TAG_VERSION" ]; then
-            echo "::error::Tag (${TAG_VERSION}) nie zgadza się z src/version.py (${APP_VERSION})."
-            echo "::error::Podbij __version__ w src/version.py i spróbuj ponownie."
+            echo "::error::Tag (${TAG_VERSION}) does not match src/version.py (${APP_VERSION})."
+            echo "::error::Bump __version__ in src/version.py and try again."
             exit 1
           fi
 

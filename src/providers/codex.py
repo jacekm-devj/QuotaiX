@@ -1,25 +1,25 @@
-"""Provider OpenAI Codex.
+"""OpenAI Codex provider.
 
-Źródło danych (patrz SPEC.md — twarde wymaganie):
+Data source (see SPEC.md — hard requirement):
 
-* Credentiale: ``$CODEX_HOME/auth.json``, fallback ``~/.codex/auth.json``:
+* Credentials: ``$CODEX_HOME/auth.json``, fallback ``~/.codex/auth.json``:
   ``{"tokens": {"access_token": "...", "account_id": "..."}}``.
-  Plik zapisuje wyłącznie Codex CLI; my go tylko czytamy.
-* Usage: ``GET https://chatgpt.com/backend-api/wham/usage`` z nagłówkami
+  The file is written exclusively by the Codex CLI; we only read it.
+* Usage: ``GET https://chatgpt.com/backend-api/wham/usage`` with headers
   ``Authorization: Bearer <token>``, ``ChatGPT-Account-Id: <account_id>``
-  (jeśli znany) i ``User-Agent: codex-cli``. Odpowiedź::
+  (when known) and ``User-Agent: codex-cli``. Response::
 
       {"rate_limit": {
           "primary_window":   {"used_percent": 12.5, "reset_at": 1700000000},
           "secondary_window": {"used_percent":  3.0, "reset_at": 1700400000}}}
 
-  ``primary_window`` = okno sesyjne (odpowiednik 5h), ``secondary_window`` =
-  okno tygodniowe; ``reset_at`` w sekundach unix.
-* Wygasły token (401/403): odpalamy lokalnie ``codex exec .`` — CLI samo
-  robi refresh i nadpisuje auth.json — po czym czytamy plik ponownie.
+  ``primary_window`` = the session window (equivalent of 5h),
+  ``secondary_window`` = the weekly window; ``reset_at`` in unix seconds.
+* Expired token (401/403): run ``codex exec .`` locally — the CLI refreshes
+  the token and rewrites auth.json — then read the file again.
 
-Format wyciągnięty z CodeZeno/Claude-Code-Usage-Monitor (src/poller.rs)
-i steipete/CodexBar (docs/codex-oauth.md).
+Format derived from CodeZeno/Claude-Code-Usage-Monitor (src/poller.rs)
+and steipete/CodexBar (docs/codex-oauth.md).
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 @dataclass(frozen=True)
 class CodexCredentials:
-    """Token odczytany z auth.json. Nigdy nie loguj access_token."""
+    """Token read from auth.json. Never log access_token."""
 
     access_token: str
     account_id: str | None
@@ -73,7 +73,7 @@ def default_auth_path() -> Path:
 
 
 def parse_auth_file(content: str, source: Path) -> CodexCredentials | None:
-    """Parsuje zawartość auth.json; None gdy struktura nieznana/pusta."""
+    """Parse the contents of auth.json; None when the shape is unknown/empty."""
     try:
         data = json.loads(content)
     except json.JSONDecodeError:
@@ -91,7 +91,7 @@ def parse_auth_file(content: str, source: Path) -> CodexCredentials | None:
 
 
 def parse_usage_response(data: Mapping[str, Any]) -> tuple[UsageWindow, UsageWindow]:
-    """Parsuje odpowiedź wham/usage -> (okno sesyjne, okno tygodniowe)."""
+    """Parse the wham/usage response -> (session window, weekly window)."""
 
     def window(raw: Any) -> UsageWindow:
         if not isinstance(raw, Mapping):
@@ -115,9 +115,9 @@ def _resolve_cli_command() -> list[str]:
 
 
 def cli_refresh_token() -> None:
-    """Odpala lokalne Codex CLI, żeby samo odświeżyło token w auth.json."""
+    """Run the local Codex CLI so that it refreshes the token in auth.json."""
     cmd = _resolve_cli_command()
-    log.info("odświeżam token Codex przez CLI: %s", cmd[0])
+    log.info("refreshing Codex token via CLI: %s", cmd[0])
     try:
         subprocess.run(
             cmd,
@@ -129,11 +129,11 @@ def cli_refresh_token() -> None:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        log.warning("refresh tokenu Codex przez CLI nie powiódł się: %s", error)
+        log.warning("Codex token refresh via CLI failed: %s", error)
 
 
 class CodexProvider(Provider):
-    """Provider limitów OpenAI Codex (okno sesyjne i tygodniowe)."""
+    """OpenAI Codex limits provider (session and weekly windows)."""
 
     name = "codex"
     display_name = "Codex"
@@ -148,25 +148,25 @@ class CodexProvider(Provider):
             return None
         creds = parse_auth_file(content, self._auth_path)
         if creds is None:
-            log.warning("nieznana struktura pliku auth.json: %s", self._auth_path)
+            log.warning("unknown auth.json file structure: %s", self._auth_path)
         return creds
 
     def fetch(self) -> UsageSnapshot:
         creds = self._read_credentials()
         if creds is None:
             raise NoCredentialsError(
-                "brak credentiali Codex — zaloguj się przez `codex` w terminalu"
+                "no Codex credentials — sign in by running `codex` in a terminal"
             )
         try:
             return self._fetch_usage(creds)
         except AuthRequiredError:
-            # Token odrzucony: CLI robi refresh, my czytamy plik ponownie.
-            log.info("token Codex odrzucony — próbuję odświeżyć przez CLI")
+            # Token rejected: the CLI refreshes it, we read the file again.
+            log.info("Codex token rejected — trying to refresh via CLI")
             cli_refresh_token()
             refreshed = self._read_credentials()
             if refreshed is None:
                 raise TokenExpiredError(
-                    "token Codex wygasł i CLI nie odświeżyło go — uruchom `codex`"
+                    "Codex token expired and the CLI did not refresh it — run `codex`"
                 )
             return self._fetch_usage(refreshed)
 
@@ -180,16 +180,16 @@ class CodexProvider(Provider):
         try:
             response = requests.get(USAGE_URL, headers=headers, timeout=HTTP_TIMEOUT_S)
         except requests.RequestException as error:
-            raise RequestFailedError(f"endpoint usage Codex: błąd sieci: {type(error).__name__}")
+            raise RequestFailedError(f"Codex usage endpoint: network error: {type(error).__name__}")
         if response.status_code in (401, 403):
             raise AuthRequiredError(
-                f"endpoint usage Codex zwrócił {response.status_code}"
+                f"Codex usage endpoint returned {response.status_code}"
             )
         if response.status_code != 200:
-            raise RequestFailedError(f"endpoint usage Codex zwrócił {response.status_code}")
+            raise RequestFailedError(f"Codex usage endpoint returned {response.status_code}")
         try:
             data = response.json()
         except ValueError:
-            raise RequestFailedError("endpoint usage Codex: nieparsowalny JSON")
+            raise RequestFailedError("Codex usage endpoint: unparsable JSON")
         session, weekly = parse_usage_response(data)
         return UsageSnapshot(provider=self.name, session=session, weekly=weekly, raw=data)

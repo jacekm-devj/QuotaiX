@@ -1,7 +1,7 @@
-"""Launcher QuotaiX — działa z dowolnego katalogu roboczego.
+"""QuotaiX launcher — works from any working directory.
 
-Używany przez wpis autostartu (rejestr Run) przy uruchamianiu ze źródeł
-oraz jako entrypoint builda PyInstaller.
+Used by the autostart entry (Run registry key) when running from source, and
+as the entrypoint of the PyInstaller build.
 """
 
 from __future__ import annotations

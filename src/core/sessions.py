@@ -1,8 +1,8 @@
-"""Odczyt aktywnych sesji Claude Code z sessions.json (etap 6).
+"""Reading active Claude Code sessions from sessions.json (stage 6).
 
-Plik zapisują hooki Claude Code (hooks/quotaix_hook.py); QuotaiX go tylko
-czyta. Brak pliku = funkcja nieskonfigurowana (zwracamy None, widget nie
-pokazuje licznika).
+The file is written by the Claude Code hooks (hooks/quotaix_hook.py); QuotaiX
+only reads it. A missing file means the feature is not configured (we return
+None and the widget hides the counter).
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ class ActiveSession:
 def read_active_sessions(
     path: Path | None = None, now: datetime | None = None
 ) -> list[ActiveSession] | None:
-    """Lista aktywnych sesji; None gdy plik nie istnieje (hooki nieaktywne)."""
+    """Return active sessions; None when the file does not exist (hooks off)."""
     path = path or sessions_path()
     try:
         content = path.read_text(encoding="utf-8")

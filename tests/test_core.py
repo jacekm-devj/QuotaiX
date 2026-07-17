@@ -1,4 +1,4 @@
-"""Testy czystej logiki core: harmonogram/backoff i settings."""
+"""Tests of the pure core logic: schedule/backoff and settings."""
 
 from __future__ import annotations
 

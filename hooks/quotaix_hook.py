@@ -1,25 +1,25 @@
-"""Hook Claude Code -> %APPDATA%/QuotaiX/sessions.json.
+"""Claude Code hook -> %APPDATA%/QuotaiX/sessions.json.
 
-Samodzielny skrypt (wyłącznie stdlib) wywoływany przez hooki Claude Code
-(SessionStart / SessionEnd / Stop / Notification). Czyta JSON zdarzenia ze
-stdin i aktualizuje listę aktywnych sesji, którą QuotaiX pokazuje na
-widgecie (⚡n). Instalacja: patrz hooks/README.md.
+A standalone script (stdlib only) invoked by the Claude Code hooks
+(SessionStart / SessionEnd / Stop / Notification). It reads the event JSON
+from stdin and updates the list of active sessions that QuotaiX shows on the
+widget (⚡n). Installation: see hooks/README.md.
 
-Format sessions.json:
+sessions.json format:
     {"sessions": {"<session_id>": {
-        "project": "<cwd sesji>",
+        "project": "<session cwd>",
         "started_at": "<iso8601 utc>",
         "last_activity": "<iso8601 utc>"}}}
 
-Zasady:
-* SessionStart  -> dopisz sesję,
-* SessionEnd    -> usuń sesję,
-* Stop / Notification / inne -> odśwież last_activity (sesja żyje),
-* wpisy bez aktywności dłużej niż STALE_AFTER_H godzin są usuwane
-  (zabezpieczenie po ubitym procesie, który nie wysłał SessionEnd).
+Rules:
+* SessionStart  -> add the session,
+* SessionEnd    -> remove the session,
+* Stop / Notification / other -> refresh last_activity (the session is alive),
+* entries with no activity for more than STALE_AFTER_H hours are removed
+  (a safeguard after a killed process that never sent SessionEnd).
 
-Skrypt nigdy nie podnosi wyjątku do Claude Code (exit 0 zawsze) — awaria
-licznika sesji nie może przeszkadzać w pracy CLI.
+The script never raises an exception to Claude Code (always exit 0) — a
+failure of the session counter must not get in the way of the CLI.
 """
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ def apply_event(sessions: dict, event: dict, now: datetime) -> dict:
             "started_at": now_iso,
             "last_activity": now_iso,
         }
-    else:  # Stop, Notification, inne — sesja wciąż żyje
+    else:  # Stop, Notification, other — the session is still alive
         entry = sessions.get(session_id)
         if isinstance(entry, dict):
             entry["last_activity"] = now_iso
@@ -116,7 +116,7 @@ def main() -> int:
         sessions = prune_stale(load_sessions(path), now)
         sessions = apply_event(sessions, event, now)
         save_sessions(path, sessions)
-    except Exception:  # noqa: BLE001 - hook nie może zepsuć pracy CLI
+    except Exception:  # noqa: BLE001 - the hook must not break the CLI
         pass
     return 0
 

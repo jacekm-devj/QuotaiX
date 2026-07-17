@@ -1,8 +1,8 @@
-"""Wersja aplikacji — jedyne źródło prawdy.
+"""Application version — the single source of truth.
 
-Przy wydawaniu nowej wersji podbij ten numer; workflow release weryfikuje,
-że tag `vX.Y.Z` zgadza się z tą wartością (patrz README, sekcja
-"Wydawanie nowej wersji").
+Bump this number when releasing a new version; the release workflow verifies
+that the `vX.Y.Z` tag matches this value (see README, section
+"Releasing a new version").
 """
 
 __version__ = "0.1.0"

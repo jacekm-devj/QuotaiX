@@ -1,4 +1,4 @@
-"""Testy hooka sesji (hooks/quotaix_hook.py) i czytnika (core/sessions.py)."""
+"""Tests of the session hook (hooks/quotaix_hook.py) and reader (core/sessions.py)."""
 
 from __future__ import annotations
 

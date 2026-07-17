@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 # Build: pyinstaller quotaix.spec
-# Wynik: dist/QuotaiX.exe (onefile, bez konsoli)
+# Result: dist/QuotaiX.exe (onefile, no console)
 
 a = Analysis(
     ["run_quotaix.py"],
@@ -12,7 +12,7 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
-        # Nieużywane, ciężkie moduły Qt — mniejszy plik wynikowy.
+        # Unused, heavy Qt modules — a smaller output file.
         "PySide6.QtNetwork",
         "PySide6.QtQml",
         "PySide6.QtQuick",
@@ -39,7 +39,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=False,  # UPX zwiększa liczbę false-positive antywirusów
+    upx=False,  # UPX increases the number of antivirus false positives
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
