@@ -1,0 +1,419 @@
+"""Claude Code provider.
+
+Data source (see SPEC.md — hard requirement):
+
+* Credentials: ``~/.claude/.credentials.json`` — key ``claudeAiOauth``:
+  ``{"claudeAiOauth": {"accessToken": "...", "expiresAt": 1700000000000}}``
+  (``expiresAt`` in unix milliseconds). The file is written exclusively by
+  the Claude CLI; we only read it.
+* Usage: ``GET https://api.anthropic.com/api/oauth/usage`` with headers
+  ``Authorization: Bearer <token>`` and ``anthropic-beta: oauth-2025-04-20``.
+  Response: ``{"five_hour": {"utilization": 12.5, "resets_at": "<iso>"},
+  "seven_day": {...}}`` — ``utilization`` is already a percentage.
+* Fallback: ``POST https://api.anthropic.com/v1/messages`` (max_tokens=1) and
+  read the ``anthropic-ratelimit-unified-5h-utilization`` (a fraction 0–1!),
+  ``...-5h-reset`` (unix s) headers, likewise for ``7d``, plus
+  ``...-status`` / ``...-representative-claim`` on rejection.
+* Expired token: run ``claude -p .`` locally (the CLI refreshes the token and
+  rewrites the file), then read the file again. We never refresh the token
+  ourselves and never write credentials.
+
+Format derived from CodeZeno/Claude-Code-Usage-Monitor (src/poller.rs).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping
+
+import requests
+
+from .base import (
+    AuthRequiredError,
+    NoCredentialsError,
+    Provider,
+    RequestFailedError,
+    TokenExpiredError,
+    UsageSnapshot,
+    UsageWindow,
+    parse_iso8601,
+    parse_unix_timestamp,
+)
+
+log = logging.getLogger(__name__)
+
+USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+MESSAGES_URL = "https://api.anthropic.com/v1/messages"
+OAUTH_BETA_HEADER = "oauth-2025-04-20"
+ANTHROPIC_VERSION = "2023-06-01"
+HTTP_TIMEOUT_S = 30
+CLI_REFRESH_TIMEOUT_S = 30
+
+# Cheap model for the Messages API fallback (we only care about the headers).
+MODEL_FALLBACK_CHAIN = ("claude-3-haiku-20240307", "claude-haiku-4-5-20251001")
+
+# Windows flag: do not open a console window when invoking the CLI.
+CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+
+
+@dataclass(frozen=True)
+class ClaudeCredentials:
+    """OAuth token read from the CLI file. Never log access_token."""
+
+    access_token: str
+    expires_at_ms: int | None  # unix epoch in milliseconds
+    source: Path
+    # Name of the WSL distro the credentials came from; None = Windows file.
+    wsl_distro: str | None = None
+
+    def is_expired(self, now_ms: int | None = None) -> bool:
+        if self.expires_at_ms is None:
+            return False
+        now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+        return now_ms >= self.expires_at_ms
+
+
+def default_credentials_path() -> Path:
+    return Path.home() / ".claude" / ".credentials.json"
+
+
+def parse_credentials(
+    content: str, source: Path, wsl_distro: str | None = None
+) -> ClaudeCredentials | None:
+    """Parse the contents of .credentials.json; None when the shape is unknown."""
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        return None
+    oauth = data.get("claudeAiOauth")
+    if not isinstance(oauth, dict):
+        return None
+    token = oauth.get("accessToken")
+    if not isinstance(token, str) or not token:
+        return None
+    expires = oauth.get("expiresAt")
+    expires_ms = int(expires) if isinstance(expires, (int, float)) else None
+    return ClaudeCredentials(
+        access_token=token,
+        expires_at_ms=expires_ms,
+        source=source,
+        wsl_distro=wsl_distro,
+    )
+
+
+# -- WSL (stage 4) ----------------------------------------------------------
+#
+# When there are no credentials on Windows, look for them in WSL distros —
+# `wsl.exe -d <distro> cat ~/.claude/.credentials.json`. `wsl.exe -l -q`
+# prints names in UTF-16LE, hence the dedicated decoder.
+
+
+def decode_wsl_text(data: bytes) -> str:
+    """Decode wsl.exe output (UTF-16LE with/without BOM, or UTF-8)."""
+    if not data:
+        return ""
+    if data.startswith(b"\xff\xfe"):
+        return data[2:].decode("utf-16-le", errors="replace")
+    # Heuristic: many zero bytes at odd positions means UTF-16LE.
+    sample = data[:128]
+    if len(sample) >= 2:
+        zero_high = sum(1 for i in range(1, len(sample), 2) if sample[i] == 0)
+        if zero_high * 2 >= len(sample) // 2:
+            return data.decode("utf-16-le", errors="replace")
+    return data.decode("utf-8", errors="replace")
+
+
+def list_wsl_distros(timeout_s: float = 5.0) -> list[str]:
+    """Return names of installed WSL distros (empty list off Windows)."""
+    if sys.platform != "win32":
+        return []
+    try:
+        result = subprocess.run(
+            ["wsl.exe", "-l", "-q"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout_s,
+            creationflags=CREATE_NO_WINDOW,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode != 0:
+        return []
+    text = decode_wsl_text(result.stdout)
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def read_wsl_credentials(distro: str, timeout_s: float = 5.0) -> ClaudeCredentials | None:
+    """Read ~/.claude/.credentials.json from inside a WSL distro."""
+    try:
+        result = subprocess.run(
+            ["wsl.exe", "-d", distro, "--", "sh", "-lc",
+             "cat ~/.claude/.credentials.json"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout_s,
+            creationflags=CREATE_NO_WINDOW,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    content = result.stdout.decode("utf-8", errors="replace")
+    pseudo_path = Path(f"//wsl$/{distro}/~/.claude/.credentials.json")
+    return parse_credentials(content, pseudo_path, wsl_distro=distro)
+
+
+def cli_refresh_token_wsl(distro: str) -> None:
+    """Refresh the token via `claude -p .` run inside WSL."""
+    log.info("refreshing Claude token via CLI in WSL (%s)", distro)
+    script = (
+        "if command -v claude >/dev/null 2>&1; then claude -p .; "
+        'elif [ -x "$HOME/.local/bin/claude" ]; then "$HOME/.local/bin/claude" -p .; '
+        "else exit 127; fi"
+    )
+    try:
+        subprocess.run(
+            ["wsl.exe", "-d", distro, "--", "bash", "-lic", script],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=CLI_REFRESH_TIMEOUT_S,
+            creationflags=CREATE_NO_WINDOW,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        log.warning("Claude token refresh in WSL failed: %s", error)
+
+
+def parse_usage_response(data: Mapping[str, Any]) -> tuple[UsageWindow, UsageWindow]:
+    """Parse the /api/oauth/usage response -> (5h window, 7d window)."""
+
+    def window(bucket: Any) -> UsageWindow:
+        if not isinstance(bucket, Mapping):
+            return UsageWindow()
+        utilization = bucket.get("utilization")
+        percent = float(utilization) if isinstance(utilization, (int, float)) else None
+        return UsageWindow(percent=percent, resets_at=parse_iso8601(bucket.get("resets_at")))
+
+    return window(data.get("five_hour")), window(data.get("seven_day"))
+
+
+def parse_rate_limit_headers(headers: Mapping[str, str]) -> tuple[UsageWindow, UsageWindow]:
+    """Parse Messages API rate-limit headers -> (5h window, 7d window).
+
+    Note: the ``*-utilization`` headers are a fraction 0–1 (unlike the usage
+    endpoint, which returns percentages). ``*-reset`` is a unix epoch in
+    seconds.
+    """
+
+    def header_float(name: str) -> float | None:
+        value = headers.get(name)
+        if value is None:
+            return None
+        try:
+            return float(value)
+        except ValueError:
+            return None
+
+    def header_int(name: str) -> int | None:
+        value = headers.get(name)
+        if value is None:
+            return None
+        try:
+            return int(value)
+        except ValueError:
+            return None
+
+    session_util = header_float("anthropic-ratelimit-unified-5h-utilization")
+    weekly_util = header_float("anthropic-ratelimit-unified-7d-utilization")
+    session_pct = session_util * 100.0 if session_util is not None else 0.0
+    weekly_pct = weekly_util * 100.0 if weekly_util is not None else 0.0
+    session_reset = parse_unix_timestamp(header_int("anthropic-ratelimit-unified-5h-reset"))
+    weekly_reset = parse_unix_timestamp(header_int("anthropic-ratelimit-unified-7d-reset"))
+
+    # On a full rejection (status=rejected) the utilization headers can be
+    # zero — we then treat the representative window as 100%.
+    if session_pct == 0.0 and weekly_pct == 0.0:
+        if headers.get("anthropic-ratelimit-unified-status") == "rejected":
+            claim = headers.get("anthropic-ratelimit-unified-representative-claim")
+            if claim == "five_hour":
+                session_pct = 100.0
+            elif claim == "seven_day":
+                weekly_pct = 100.0
+        if session_reset is None:
+            session_reset = parse_unix_timestamp(
+                header_int("anthropic-ratelimit-unified-reset")
+            )
+
+    return (
+        UsageWindow(percent=session_pct, resets_at=session_reset),
+        UsageWindow(percent=weekly_pct, resets_at=weekly_reset),
+    )
+
+
+def _resolve_cli_command() -> list[str]:
+    """Command that launches the Claude CLI (on Windows npm installs a .cmd)."""
+    if sys.platform == "win32":
+        return ["cmd.exe", "/c", "claude.cmd", "-p", "."]
+    return ["claude", "-p", "."]
+
+
+def cli_refresh_token() -> None:
+    """Run the local Claude CLI with a minimal prompt so that the CLI itself
+    refreshes the OAuth token and rewrites .credentials.json. Best-effort —
+    failures are logged, the outcome is judged by re-reading the file."""
+    cmd = _resolve_cli_command()
+    log.info("refreshing Claude token via CLI: %s", cmd[0])
+    try:
+        env_overrides = {"CLAUDECODE": "", "CLAUDE_CODE_ENTRYPOINT": ""}
+        import os
+
+        env = {k: v for k, v in os.environ.items() if k not in env_overrides}
+        subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=CLI_REFRESH_TIMEOUT_S,
+            creationflags=CREATE_NO_WINDOW,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        log.warning("Claude token refresh via CLI failed: %s", error)
+
+
+class ClaudeProvider(Provider):
+    """Claude Code limits provider (5h and 7d windows)."""
+
+    name = "claude"
+    display_name = "Claude Code"
+
+    def __init__(self, credentials_path: Path | None = None) -> None:
+        self._credentials_path = credentials_path or default_credentials_path()
+
+    # -- credentials ---------------------------------------------------
+
+    def _read_credentials(self) -> ClaudeCredentials | None:
+        path = self._credentials_path
+        try:
+            content = path.read_text(encoding="utf-8")
+        except OSError:
+            return self._read_wsl_credentials()
+        creds = parse_credentials(content, path)
+        if creds is None:
+            log.warning("unknown credentials file structure: %s", path)
+        return creds
+
+    def _read_wsl_credentials(self) -> ClaudeCredentials | None:
+        """Fallback: the first valid credentials found in a WSL distro."""
+        for distro in list_wsl_distros():
+            creds = read_wsl_credentials(distro)
+            if creds is not None:
+                return creds
+        return None
+
+    def _credentials_or_raise(self) -> ClaudeCredentials:
+        creds = self._read_credentials()
+        if creds is None:
+            raise NoCredentialsError(
+                "no Claude credentials — sign in by running `claude` in a terminal"
+            )
+        if creds.is_expired():
+            log.info("Claude token expired — trying to refresh via CLI")
+            if creds.wsl_distro:
+                cli_refresh_token_wsl(creds.wsl_distro)
+            else:
+                cli_refresh_token()
+            creds = self._read_credentials()
+            if creds is None or creds.is_expired():
+                raise TokenExpiredError(
+                    "Claude token expired and the CLI did not refresh it — run `claude`"
+                )
+        return creds
+
+    # -- HTTP ----------------------------------------------------------
+
+    def fetch(self) -> UsageSnapshot:
+        creds = self._credentials_or_raise()
+        try:
+            return self._fetch_usage_endpoint(creds.access_token)
+        except AuthRequiredError:
+            raise
+        except RequestFailedError:
+            log.info("usage endpoint unavailable — falling back to Messages API")
+            return self._fetch_via_messages(creds.access_token)
+
+    def _fetch_usage_endpoint(self, token: str) -> UsageSnapshot:
+        try:
+            response = requests.get(
+                USAGE_URL,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "anthropic-beta": OAUTH_BETA_HEADER,
+                },
+                timeout=HTTP_TIMEOUT_S,
+            )
+        except requests.RequestException as error:
+            raise RequestFailedError(f"usage endpoint: network error: {type(error).__name__}")
+        if response.status_code in (401, 403):
+            raise AuthRequiredError(
+                f"usage endpoint returned {response.status_code} — sign in again"
+            )
+        if response.status_code != 200:
+            raise RequestFailedError(f"usage endpoint returned {response.status_code}")
+        try:
+            data = response.json()
+        except ValueError:
+            raise RequestFailedError("usage endpoint: unparsable JSON")
+        session, weekly = parse_usage_response(data)
+        return UsageSnapshot(provider=self.name, session=session, weekly=weekly, raw=data)
+
+    def _fetch_via_messages(self, token: str) -> UsageSnapshot:
+        for model in MODEL_FALLBACK_CHAIN:
+            try:
+                response = requests.post(
+                    MESSAGES_URL,
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "anthropic-version": ANTHROPIC_VERSION,
+                        "anthropic-beta": OAUTH_BETA_HEADER,
+                    },
+                    json={
+                        "model": model,
+                        "max_tokens": 1,
+                        "messages": [{"role": "user", "content": "."}],
+                    },
+                    timeout=HTTP_TIMEOUT_S,
+                )
+            except requests.RequestException:
+                continue
+            if response.status_code in (401, 403):
+                raise AuthRequiredError(
+                    f"Messages API returned {response.status_code} — sign in again"
+                )
+            headers = response.headers
+            if any(
+                name in headers
+                for name in (
+                    "anthropic-ratelimit-unified-5h-utilization",
+                    "anthropic-ratelimit-unified-7d-utilization",
+                    "anthropic-ratelimit-unified-status",
+                )
+            ):
+                session, weekly = parse_rate_limit_headers(headers)
+                return UsageSnapshot(
+                    provider=self.name,
+                    session=session,
+                    weekly=weekly,
+                    raw={"headers": dict(headers)},
+                )
+        raise RequestFailedError("usage endpoint and Messages API fallback both failed")

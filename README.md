@@ -1,1 +1,167 @@
 # QuotaiX
+
+A lightweight **Windows 10/11** taskbar widget that shows your **Claude Code**
+and **OpenAI Codex** usage limits live — so a limit never catches you off guard
+mid-task.
+
+- **5h** and **7d** bars for Claude Code (usage percentage + countdown to reset),
+- matching windows (session + weekly) for Codex,
+- tray icons with a badge showing 5h-window usage % (Claude = square, Codex = circle),
+- warning colors: 🟢 < 70 %, 🟡 70–90 %, 🔴 > 90 %,
+- a counter of active Claude Code sessions (⚡n, optional hooks),
+- zero telemetry — the only network connections are the Anthropic and
+  OpenAI/ChatGPT usage endpoints.
+
+## Installation
+
+### Prerequisites
+
+QuotaiX **has no login of its own** — it reads the credentials written by the
+official CLIs. Before you start the app, sign in to at least one of them:
+
+```
+claude   # Claude Code CLI — creates ~/.claude/.credentials.json
+codex    # Codex CLI — creates ~/.codex/auth.json
+```
+
+### Option A: prebuilt binary from Releases (recommended)
+
+1. Go to the [Releases](../../releases) page and download `QuotaiX-vX.Y.Z.exe`
+   from the latest release.
+2. (Optional) verify the checksum against the bundled `.sha256` file:
+   `certutil -hashfile QuotaiX-vX.Y.Z.exe SHA256`.
+3. Move the file wherever you want it (e.g. `C:\Tools\QuotaiX\`) and run it.
+4. The app shows up as tray icons plus a widget on the taskbar.
+5. To have it start with the system: right-click the tray icon →
+   **Start with Windows**.
+
+> **Note — antivirus software.** Binaries built with PyInstaller (`--onefile`)
+> are sometimes flagged incorrectly by certain antivirus products (a known
+> false positive affecting many open source Python projects). The build runs
+> entirely on GitHub Actions from this repository, and every release ships with
+> a SHA-256 hash. If you would rather not trust the binary, use option B.
+
+### Option B: run from source
+
+Requires Python 3.11+.
+
+```
+git clone https://github.com/jacekm-devj/QuotaiX.git
+cd QuotaiX
+pip install -r requirements.txt
+python -m src.main
+```
+
+The same **Start with Windows** toggle handles autostart from source — the
+registry entry then points at `pythonw.exe` + `run_quotaix.py`.
+
+### First run — quick check
+
+```
+python -m src.main --cli
+```
+
+prints your current limits to the console (or a "not signed in" message if the
+credentials are missing). It is the fastest way to confirm everything works
+before you launch the full widget.
+
+## How it works
+
+### Where the data comes from
+
+**Exclusively from local CLI credentials** — the app never stores anything and
+never signs in on its own:
+
+| Provider | Credentials | Usage endpoint |
+|---|---|---|
+| Claude Code | `~/.claude/.credentials.json` (including from a WSL distro) | `api.anthropic.com/api/oauth/usage` |
+| Codex | `$CODEX_HOME/auth.json` or `~/.codex/auth.json` | `chatgpt.com/backend-api/wham/usage` |
+
+The refresh cycle (every 60 s by default, configurable from the menu):
+
+1. QuotaiX reads the token from the CLI credentials file.
+2. If the token has expired, it runs the local `claude`/`codex` in the
+   background — the CLI refreshes the token and rewrites the file, then QuotaiX
+   reads the file again. The app **never** refreshes or writes tokens itself.
+3. It asks the usage endpoint for window usage percentages and reset times.
+   For Claude, when the usage endpoint does not respond, it falls back to the
+   rate-limit headers from a plain Messages API request.
+4. The result lands on the tray icons and the widget. A network error never
+   crashes the app — the widget shows "?" and retries with a growing delay
+   (exponential backoff, capped at 15 min); the previous values stay visible,
+   dimmed.
+
+### Interface elements
+
+- **Taskbar widget** — a compact bar with two rows per provider:
+  `5h ▓▓░ 34% 01:30` (percentage + hh:mm countdown to reset). By default it
+  settles into the free space on the taskbar next to the clock.
+- **Tray icons** — one per enabled provider; the badge shows 5h-window usage
+  %, and the tooltip shows the full values. **Left-click** shows/hides the
+  widget.
+- **Context menu** (right-click the tray icon or the widget): Refresh, Models
+  (Claude/Codex on/off), Refresh interval, Monitor, Start with Windows, Reset
+  position, Quit.
+- **Dragging** — you can drag the widget anywhere; the position is saved
+  automatically, and "Reset position" restores the default.
+
+The widget survives an `explorer.exe` restart (a watchdog notices the taskbar
+disappearing and re-attaches) as well as resolution/monitor changes
+(`WM_DISPLAYCHANGE`). Multi-monitor setups with mixed DPI are supported — pick
+the monitor from the menu.
+
+### Active session counter (optional)
+
+QuotaiX can show how many Claude Code sessions are currently running (⚡n on
+the widget). This requires adding hooks to `~/.claude/settings.json` — see
+[hooks/README.md](hooks/README.md) for instructions. Without the hooks the
+counter simply does not appear.
+
+### Config files and logs
+
+| What | Where |
+|---|---|
+| Settings | `%APPDATA%/QuotaiX/settings.json` |
+| Active sessions | `%APPDATA%/QuotaiX/sessions.json` |
+| Log | `%TEMP%/quotaix.log` |
+
+Handy startup flags:
+
+```
+python -m src.main --cli      # one-off printout of limits in the console
+python -m src.main --diagnose # detailed diagnostic log
+python -m src.main --version  # version number
+```
+
+The `attach_to_taskbar` flag in settings.json (`false` by default) enables
+experimental embedding of the widget inside the taskbar (`SetParent`) — it
+works well on Win10; on Win11, stick with the overlay.
+
+## Releasing a new version
+
+Releases are built by GitHub Actions (Windows, PyInstaller `--onefile
+--noconsole`), which publishes `QuotaiX-vX.Y.Z.exe` plus a SHA-256 checksum
+with automatic release notes. The procedure:
+
+1. Bump the number in [`src/version.py`](src/version.py) (e.g. `0.2.0`),
+   commit, and push to `main`.
+2. Kick off the release in one of two ways:
+   - **From the browser:** the **Actions → Release → Run workflow** tab, enter
+     the version number (e.g. `0.2.0`). The workflow creates the `v0.2.0` tag
+     and the release itself.
+   - **From the terminal:** `git tag v0.2.0 && git push origin v0.2.0`.
+3. The workflow refuses to publish if the tag does not match `src/version.py` —
+   a safeguard against releasing a binary with the wrong number.
+
+## Development
+
+```
+pip install -r requirements-dev.txt
+python -m pytest tests/
+```
+
+Structure: `src/providers/` is pure logic (no UI — it will be ported to the
+iOS version), `src/ui/` is PySide6 + win32, and `src/core/` holds the poller,
+scheduling, and settings. Architecture details: `SPEC.md`. The unit tests
+(response parsing, scheduling, hooks) need neither PySide6 nor Windows — CI
+runs them on Ubuntu and Windows on every push.

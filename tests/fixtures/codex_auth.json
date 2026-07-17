@@ -1,0 +1,10 @@
+{
+  "OPENAI_API_KEY": null,
+  "tokens": {
+    "id_token": "eyJhbGciOiJSUzI1NiJ9.EXAMPLE.FIXTURE",
+    "access_token": "eyJhbGciOiJSUzI1NiJ9.EXAMPLE-ACCESS.FIXTURE",
+    "refresh_token": "rt-EXAMPLE-FIXTURE",
+    "account_id": "abc123-account-id"
+  },
+  "last_refresh": "2026-07-01T10:00:00Z"
+}
