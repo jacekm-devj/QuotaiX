@@ -65,3 +65,23 @@ class TestSettings:
     def test_interval_clamp(self) -> None:
         assert Settings(refresh_interval_s=1).clamped_interval() == 10
         assert Settings(refresh_interval_s=60).clamped_interval() == 60
+
+    def test_display_mode_defaults_and_roundtrips(self, tmp_path: Path) -> None:
+        assert Settings().display_mode == "default"
+        path = tmp_path / "settings.json"
+        save(Settings(display_mode="slim"), path)
+        assert load(path).display_mode == "slim"
+
+    def test_settings_from_before_display_mode_still_load(self, tmp_path: Path) -> None:
+        """A file written by an older build has no display_mode key."""
+        path = tmp_path / "settings.json"
+        path.write_text(json.dumps({"refresh_interval_s": 60}), encoding="utf-8")
+        assert load(path).display_mode == "default"
+
+    def test_widget_offset_defaults_to_zero_and_roundtrips(self, tmp_path: Path) -> None:
+        assert Settings().widget_offset_x == 0
+        assert Settings().widget_offset_y == 0
+        path = tmp_path / "settings.json"
+        save(Settings(widget_offset_x=-40, widget_offset_y=2), path)
+        loaded = load(path)
+        assert (loaded.widget_offset_x, loaded.widget_offset_y) == (-40, 2)
