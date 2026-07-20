@@ -100,12 +100,30 @@ class UsageWindow:
 
 
 @dataclass(frozen=True)
+class ScopedUsage:
+    """A usage window that applies to one model, not the whole account.
+
+    Claude Code exposes per-model weekly caps (e.g. a separate Fable limit)
+    alongside the account-wide session and weekly windows. ``label`` is the
+    model's display name exactly as the vendor reports it — never hard-coded,
+    so a cap the vendor adds later appears on its own.
+    """
+
+    label: str
+    window: UsageWindow
+
+
+@dataclass(frozen=True)
 class UsageSnapshot:
     """A complete reading of one provider's limits at a point in time."""
 
     provider: str  # identifier: "claude" | "codex"
     session: UsageWindow = field(default_factory=UsageWindow)
     weekly: UsageWindow = field(default_factory=UsageWindow)
+    #: Per-model limits reported on top of session/weekly (e.g. Claude's
+    #: separate Fable weekly cap). Empty when none are reported — including
+    #: the Messages API fallback, which carries no per-model data.
+    scoped: tuple[ScopedUsage, ...] = ()
     fetched_at: datetime = field(
         default_factory=lambda: datetime.now(timezone.utc)
     )

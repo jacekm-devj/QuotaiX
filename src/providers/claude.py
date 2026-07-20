@@ -39,6 +39,7 @@ from .base import (
     NoCredentialsError,
     Provider,
     RequestFailedError,
+    ScopedUsage,
     TokenExpiredError,
     UsageSnapshot,
     UsageWindow,
@@ -224,6 +225,45 @@ def parse_usage_response(data: Mapping[str, Any]) -> tuple[UsageWindow, UsageWin
         return UsageWindow(percent=percent, resets_at=parse_iso8601(bucket.get("resets_at")))
 
     return window(data.get("five_hour")), window(data.get("seven_day"))
+
+
+def parse_scoped_limits(data: Mapping[str, Any]) -> tuple[ScopedUsage, ...]:
+    """Read per-model limits from the usage response's ``limits`` array.
+
+    That array lists every limit uniformly. Most entries are account-wide —
+    ``session`` and ``weekly_all``, already covered by parse_usage_response's
+    top-level ``five_hour``/``seven_day`` — but some carry a
+    ``scope.model.display_name`` and apply to just that model (Claude's
+    per-model weekly caps, e.g. Fable)::
+
+        {"kind": "weekly_scoped", "percent": 0, "resets_at": "<iso>",
+         "scope": {"model": {"display_name": "Fable"}}}
+
+    We keep only the model-scoped entries and read the model name from the
+    response — never a hard-coded "Fable" — so any cap the vendor adds later
+    appears without a code change. The Messages API fallback has no ``limits``
+    array, so this returns nothing there and the UI shows no per-model rows.
+    """
+    limits = data.get("limits")
+    if not isinstance(limits, list):
+        return ()
+    scoped: list[ScopedUsage] = []
+    for entry in limits:
+        if not isinstance(entry, Mapping):
+            continue
+        scope = entry.get("scope")
+        model = scope.get("model") if isinstance(scope, Mapping) else None
+        label = model.get("display_name") if isinstance(model, Mapping) else None
+        if not isinstance(label, str) or not label:
+            continue
+        percent = entry.get("percent")
+        has_percent = isinstance(percent, (int, float)) and not isinstance(percent, bool)
+        window = UsageWindow(
+            percent=float(percent) if has_percent else None,
+            resets_at=parse_iso8601(entry.get("resets_at")),
+        )
+        scoped.append(ScopedUsage(label=label, window=window))
+    return tuple(scoped)
 
 
 def parse_rate_limit_headers(headers: Mapping[str, str]) -> tuple[UsageWindow, UsageWindow]:
@@ -418,7 +458,13 @@ class ClaudeProvider(Provider):
         except ValueError:
             raise RequestFailedError("usage endpoint: unparsable JSON")
         session, weekly = parse_usage_response(data)
-        return UsageSnapshot(provider=self.name, session=session, weekly=weekly, raw=data)
+        return UsageSnapshot(
+            provider=self.name,
+            session=session,
+            weekly=weekly,
+            scoped=parse_scoped_limits(data),
+            raw=data,
+        )
 
     def _fetch_via_messages(self, token: str) -> UsageSnapshot:
         for model in MODEL_FALLBACK_CHAIN:

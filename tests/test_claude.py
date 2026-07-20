@@ -14,6 +14,7 @@ from pathlib import Path
 from src.providers.claude import (
     parse_credentials,
     parse_rate_limit_headers,
+    parse_scoped_limits,
     parse_usage_response,
 )
 
@@ -71,6 +72,65 @@ class TestParseUsageResponse:
         session, _ = parse_usage_response({"five_hour": {"utilization": 5.0}})
         assert session.percent == 5.0
         assert session.resets_at is None
+
+
+class TestParseScopedLimits:
+    """Per-model caps come from the ``limits`` array, keyed by model name."""
+
+    def test_extracts_the_fable_cap_from_the_real_response(self) -> None:
+        data = json.loads(load_fixture("claude_usage_response_scoped.json"))
+        scoped = parse_scoped_limits(data)
+        assert len(scoped) == 1
+        fable = scoped[0]
+        assert fable.label == "Fable"
+        assert fable.window.percent == 42.0
+        assert fable.window.resets_at == datetime(
+            2026, 7, 25, 14, 0, 0, 252258, tzinfo=timezone.utc
+        )
+
+    def test_account_wide_limits_are_not_treated_as_scoped(self) -> None:
+        """session / weekly_all have no model scope and must be skipped."""
+        data = json.loads(load_fixture("claude_usage_response_scoped.json"))
+        assert all(s.label == "Fable" for s in parse_scoped_limits(data))
+
+    def test_model_name_is_read_not_hard_coded(self) -> None:
+        data = {
+            "limits": [
+                {"percent": 5, "resets_at": None,
+                 "scope": {"model": {"display_name": "Sonnet"}}},
+                {"percent": 8, "resets_at": None,
+                 "scope": {"model": {"display_name": "Opus"}}},
+            ]
+        }
+        assert [s.label for s in parse_scoped_limits(data)] == ["Sonnet", "Opus"]
+
+    def test_no_limits_array_gives_nothing(self) -> None:
+        assert parse_scoped_limits({}) == ()
+        assert parse_scoped_limits({"limits": None}) == ()
+
+    def test_scope_without_a_model_is_skipped(self) -> None:
+        data = {"limits": [
+            {"percent": 1, "scope": None},
+            {"percent": 2, "scope": {"model": None}},
+            {"percent": 3, "scope": {"surface": "cli"}},
+        ]}
+        assert parse_scoped_limits(data) == ()
+
+    def test_zero_percent_scoped_limit_is_kept(self) -> None:
+        """A fresh Fable cap reads 0% — that is data, not absence."""
+        data = {"limits": [
+            {"percent": 0, "resets_at": None,
+             "scope": {"model": {"display_name": "Fable"}}},
+        ]}
+        scoped = parse_scoped_limits(data)
+        assert len(scoped) == 1
+        assert scoped[0].window.percent == 0.0
+
+    def test_missing_percent_is_none_not_zero(self) -> None:
+        data = {"limits": [
+            {"resets_at": None, "scope": {"model": {"display_name": "Fable"}}},
+        ]}
+        assert parse_scoped_limits(data)[0].window.percent is None
 
 
 class TestParseRateLimitHeaders:

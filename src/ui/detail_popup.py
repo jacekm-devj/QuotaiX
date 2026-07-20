@@ -170,27 +170,38 @@ class DetailPopup(QWidget):
             for label, attribute in WINDOW_ROWS
             if _has_data(getattr(snapshot, attribute))
         ]
-        if not rows:
+        if not rows and not snapshot.scoped:
             grid.addWidget(self._muted("no data"), 1, 0, 1, 3)
             return grid
 
-        for row, (label, window) in enumerate(rows, start=1):
+        row = 0
+        for label, window in rows:
+            row += 1
             grid.addWidget(self._muted(label), row, 0)
             grid.addWidget(self._percent(window), row, 1)
             grid.addWidget(self._muted(_reset_text(window)), row, 2)
 
-        next_row = len(rows) + 1
+        # Per-model caps (e.g. Claude's separate Fable weekly limit), labelled
+        # by the model. They sit below the account-wide windows because that
+        # is what they qualify.
+        for scoped in snapshot.scoped:
+            row += 1
+            grid.addWidget(self._muted(scoped.label), row, 0)
+            grid.addWidget(self._percent(scoped.window), row, 1)
+            grid.addWidget(self._muted(_reset_text(scoped.window)), row, 2)
+
         # Only when the provider reports the concept at all: None = it does
         # not (Claude), 0 = it does and you are out.
         if snapshot.reset_credits is not None:
-            grid.addWidget(self._muted("resets"), next_row, 0)
-            grid.addWidget(self._count(snapshot.reset_credits), next_row, 1)
-            grid.addWidget(self._muted(_credits_text(snapshot.reset_credits)), next_row, 2)
-            next_row += 1
+            row += 1
+            grid.addWidget(self._muted("resets"), row, 0)
+            grid.addWidget(self._count(snapshot.reset_credits), row, 1)
+            grid.addWidget(self._muted(_credits_text(snapshot.reset_credits)), row, 2)
 
         if error is not None:
+            row += 1
             grid.addWidget(
-                self._muted(f"stale — {self._error_text(error)}"), next_row, 0, 1, 3
+                self._muted(f"stale — {self._error_text(error)}"), row, 0, 1, 3
             )
         return grid
 
