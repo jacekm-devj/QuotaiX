@@ -21,7 +21,7 @@ from .providers import (
     ProviderError,
     UsageSnapshot,
 )
-from .ui import win32_taskbar
+from .ui import taskbar_widget, win32_taskbar
 from .ui.taskbar_widget import TaskbarWidget
 from .ui.tray import ProviderTrayIcon
 
@@ -104,6 +104,20 @@ class QuotaixApp:
             group.addAction(action)
             intervals.addAction(action)
 
+        view = menu.addMenu("Display")
+        view_group = QActionGroup(view)
+        view_group.setExclusive(True)
+        for mode in taskbar_widget.LAYOUTS:
+            action = QAction(
+                taskbar_widget.DISPLAY_MODE_LABELS.get(mode, mode.title()),
+                view,
+                checkable=True,
+            )
+            action.setChecked(mode == self._settings.display_mode)
+            action.triggered.connect(partial(self._set_display_mode, mode))
+            view_group.addAction(action)
+            view.addAction(action)
+
         self._monitor_menu = menu.addMenu("Monitor")
         self._monitor_menu.aboutToShow.connect(self._rebuild_monitor_menu)
         self._rebuild_monitor_menu()
@@ -166,6 +180,12 @@ class QuotaixApp:
         self._settings.refresh_interval_s = seconds
         settings_mod.save(self._settings)
         self._poller.set_interval(seconds)
+
+    def _set_display_mode(self, mode: str) -> None:
+        self._settings.display_mode = mode
+        settings_mod.save(self._settings)
+        if self._widget is not None:
+            self._widget.apply_display_mode()
 
     def _rebuild_monitor_menu(self) -> None:
         """Rebuild the monitor list every time the menu opens (hot-plug)."""

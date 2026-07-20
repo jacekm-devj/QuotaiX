@@ -45,6 +45,13 @@ class Settings:
     # Widget position (px, virtual desktop coordinates); None = auto.
     widget_x: int | None = None
     widget_y: int | None = None
+    # Manual nudge (px) applied to the AUTO position, e.g. to clear a custom
+    # tray tool sitting by the clock. Negative x = left, negative y = up. Rides
+    # along with auto-anchoring, so it survives resolution and size changes.
+    # Ignored once the widget has been dragged (widget_x/widget_y then pin an
+    # absolute spot instead).
+    widget_offset_x: int = 0
+    widget_offset_y: int = 0
     # Monitor index used for the widget's auto position (0 = primary).
     monitor_index: int = 0
     # Experimental: embed the widget in Shell_TrayWnd via SetParent
@@ -52,6 +59,13 @@ class Settings:
     attach_to_taskbar: bool = False
     # Show the number of active Claude Code sessions (stage 6).
     show_sessions: bool = True
+    # Presentation mode for the taskbar widget ("default", "slim", ...).
+    # Unknown values fall back to the default look, so a mode this build does
+    # not know still loads.
+    display_mode: str = "default"
+    # Widget background. None = sample the taskbar and match it automatically;
+    # a hex string like "#182431" pins an explicit colour instead.
+    widget_bg: str | None = None
 
     def clamped_interval(self) -> int:
         return max(MIN_REFRESH_INTERVAL_S, int(self.refresh_interval_s))

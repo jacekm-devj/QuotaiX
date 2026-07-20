@@ -133,6 +133,20 @@ python -m src.main --diagnose # detailed diagnostic log
 python -m src.main --version  # version number
 ```
 
+To nudge the widget from its automatic spot by the clock — for instance to
+clear a custom tray tool — set `widget_offset_x` / `widget_offset_y` in
+settings.json (pixels; negative x moves left, negative y moves up). Unlike a
+dragged position, the offset rides along with the automatic anchoring, so it
+survives resolution and size changes. It is ignored once you drag the widget,
+since that pins an absolute spot; "Reset position" clears the drag and returns
+to the auto spot plus the offset.
+
+By default the widget samples the taskbar's colour and paints its background
+to match, so it blends into the bar. Because the taskbar is translucent, that
+colour is the composited on-screen value and can shift slightly with the
+wallpaper behind it. For a fixed, exact match set `widget_bg` in settings.json
+to a hex colour (e.g. `"#1c252f"`); leave it `null` to keep auto-matching.
+
 The `attach_to_taskbar` flag in settings.json (`false` by default) enables
 experimental embedding of the widget inside the taskbar (`SetParent`) — it
 works well on Win10; on Win11, stick with the overlay.

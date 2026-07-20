@@ -32,6 +32,7 @@ Resilience (SPEC stage 3):
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Callable
 
 from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
@@ -77,21 +78,53 @@ MIN_WIDGET_HEIGHT = 18
 
 PADDING_H = 7
 GAP = 4
-#: Between the 5h and 7d columns of the same provider. Deliberately much
-#: tighter than BLOCK_SPACING: the two columns are one provider's story, so
-#: they should read as a group rather than drift apart.
-WINDOW_GAP = 6
-#: Between providers.
-BLOCK_SPACING = 18
-#: Progress bar width. Deliberately short — the row is horizontal now, and
-#: the bar is a glance-level cue; the number next to it carries the detail.
-BAR_WIDTH = 36
 
 #: Font size as a fraction of the widget height, then clamped. 30 px taskbar
 #: -> 24 px widget -> 13 px font (the old stacked layout could only afford 10).
 FONT_RATIO = 0.55
 FONT_MIN = 10
 FONT_MAX = 15
+
+#: Dot diameter as a fraction of widget height, for the mark in modes that
+#: draw a dot instead of a bar. ~9 px at a 24 px widget — big enough to read
+#: the colour, small enough to stay a dot.
+DOT_RATIO = 0.38
+DOT_MIN = 6
+
+
+@dataclass(frozen=True)
+class _Layout:
+    """The handful of numbers a presentation mode changes.
+
+    Everything else — widget height, font size, every text width — stays
+    measured and mode-independent. A mode only decides how tight the spacing
+    is and whether a window's usage is a progress bar or a single colour dot.
+    """
+
+    #: Between the 5h and 7d columns of one provider. Kept tighter than
+    #: block_spacing so the two windows read as that provider's own pair.
+    window_gap: int
+    #: Between providers (and before the session counter).
+    block_spacing: int
+    #: Progress-bar length. 0 means draw a colour dot instead — narrower, and
+    #: the number beside it still carries the detail.
+    bar_width: int
+
+
+#: Presentation modes, in the order the context menu offers them. "default" is
+#: the full look; "slim" collapses each bar to a dot and pulls everything in.
+LAYOUTS: dict[str, _Layout] = {
+    "default": _Layout(window_gap=6, block_spacing=18, bar_width=36),
+    "slim": _Layout(window_gap=3, block_spacing=9, bar_width=0),
+}
+DEFAULT_MODE = "default"
+#: Menu labels for the modes. Keys must stay in sync with LAYOUTS.
+DISPLAY_MODE_LABELS = {"default": "Default", "slim": "Slim"}
+
+
+def _layout_for(mode: str) -> _Layout:
+    """Return a mode's layout, falling back to default for unknown names."""
+    return LAYOUTS.get(mode, LAYOUTS[DEFAULT_MODE])
 
 WATCHDOG_INTERVAL_MS = 5000
 
@@ -130,6 +163,9 @@ class TaskbarWidget(QWidget):
         self._taskbar_hwnd = 0
         self._attached = False
         self._popup = DetailPopup()
+        #: Colours resolved against the widget's background; refreshed to match
+        #: the taskbar in apply_window_integration.
+        self._palette = theme.DEFAULT_PALETTE
 
         self._font_px = FONT_MIN
         self._apply_size()
@@ -181,15 +217,27 @@ class TaskbarWidget(QWidget):
         # Everything empty means "no data yet", not "no such window".
         return visible or WINDOW_COLUMNS
 
+    def _layout(self) -> _Layout:
+        return _layout_for(self._settings.display_mode)
+
+    def _dot_size(self, height: int | None = None) -> int:
+        if height is None:
+            height = self.height()
+        return max(DOT_MIN, round(height * DOT_RATIO))
+
+    def _mark_width(self, layout: _Layout, height: int | None = None) -> int:
+        """Width of the usage mark — the bar's length, or the dot's diameter."""
+        return layout.bar_width or self._dot_size(height)
+
     def _label_width(self, metrics: QFontMetrics) -> int:
         return max(metrics.horizontalAdvance(label) for label, _, _ in WINDOW_COLUMNS)
 
-    def _column_width(self, metrics: QFontMetrics, template: str) -> int:
-        """Width of one window column: label + bar + reserved value text."""
+    def _column_width(self, metrics: QFontMetrics, template: str, mark_width: int) -> int:
+        """Width of one window column: label + mark + reserved value text."""
         return (
             self._label_width(metrics)
             + GAP
-            + BAR_WIDTH
+            + mark_width
             + GAP
             + metrics.horizontalAdvance(template)
         )
@@ -204,12 +252,21 @@ class TaskbarWidget(QWidget):
             height = self.height()
         return max(8, round(height * ICON_RATIO))
 
-    def _block_width(self, metrics: QFontMetrics, name: str, icon_size: int) -> int:
+    def _block_width(
+        self,
+        metrics: QFontMetrics,
+        name: str,
+        icon_size: int,
+        mark_width: int,
+        window_gap: int,
+    ) -> int:
         """Width of one provider: its mark plus whichever windows it exposes."""
         columns = self._visible_columns(name)
         width = icon_size + GAP
-        width += sum(self._column_width(metrics, template) for _, _, template in columns)
-        width += (len(columns) - 1) * WINDOW_GAP
+        width += sum(
+            self._column_width(metrics, template, mark_width) for _, _, template in columns
+        )
+        width += (len(columns) - 1) * window_gap
         return width
 
     def _apply_size(self) -> None:
@@ -217,12 +274,17 @@ class TaskbarWidget(QWidget):
         self._font_px = max(FONT_MIN, min(FONT_MAX, round(height * FONT_RATIO)))
         metrics = QFontMetrics(self._row_font())
         icon = self._icon_size(height)
+        layout = self._layout()
+        mark = self._mark_width(layout, height)
 
         providers = self._enabled_providers()
-        width = PADDING_H * 2 + max(0, len(providers) - 1) * BLOCK_SPACING
-        width += sum(self._block_width(metrics, name, icon) for name in providers)
+        width = PADDING_H * 2 + max(0, len(providers) - 1) * layout.block_spacing
+        width += sum(
+            self._block_width(metrics, name, icon, mark, layout.window_gap)
+            for name in providers
+        )
         if self._sessions_count is not None and self._settings.show_sessions:
-            width += metrics.horizontalAdvance(f"⚡{self._sessions_count}") + BLOCK_SPACING
+            width += metrics.horizontalAdvance(f"⚡{self._sessions_count}") + layout.block_spacing
 
         previous = self.size()
         self.setFixedSize(max(width, MIN_WIDGET_HEIGHT), height)
@@ -255,6 +317,63 @@ class TaskbarWidget(QWidget):
             self._attached = False
             win32_taskbar.make_topmost(hwnd)
         self._restore_or_default_position()
+        self._resolve_palette(taskbar)
+
+    def _resolve_palette(self, taskbar) -> None:
+        """Pick the widget background: an explicit setting, else the sampled
+        taskbar colour, else the built-in dark. Positioning must have happened
+        first so the sample can exclude our own rectangle."""
+        bg = self._settings.widget_bg or self._sampled_taskbar_bg(taskbar) or theme.WIDGET_BG
+        self._palette = theme.palette_for(bg)
+        self.update()
+
+    def _sampled_taskbar_bg(self, taskbar) -> str | None:
+        """Average the taskbar's on-screen colour so the widget can match it.
+
+        Captured with QScreen.grabWindow rather than win32 GetPixel: the bar is
+        translucent (acrylic), so the colour the user sees only exists on the
+        composited desktop — the bar's own surface is near-black. GetPixel on
+        the live screen is also unreliable under a running compositor, whereas
+        a Qt grab is not. Bright pixels (icons, text, the clock) and the
+        widget's own rectangle are skipped; the rest is averaged, because the
+        bar carries a faint gradient with no single representative pixel.
+        """
+        if taskbar is None:
+            return None
+        screen = self.screen()
+        rect = taskbar.rect
+        if screen is None or rect.width <= 0 or rect.height <= 0:
+            return None
+        shot = screen.grabWindow(0, rect.left, rect.top, rect.width, rect.height).toImage()
+        if shot.isNull() or shot.width() == 0:
+            return None
+
+        # Our own rectangle, as a fraction of the bar width, so we skip it
+        # regardless of the capture's device-pixel scaling.
+        geo = self.frameGeometry()
+        self_x0 = (geo.left() - rect.left) / rect.width
+        self_x1 = (geo.right() - rect.left) / rect.width
+
+        width, height = shot.width(), shot.height()
+        rows = (height // 4, height // 2, 3 * height // 4)
+        r_sum = g_sum = b_sum = count = 0
+        for ix in range(0, width, max(1, width // 240)):
+            if self_x0 <= ix / width <= self_x1:
+                continue
+            for iy in rows:
+                colour = shot.pixelColor(ix, iy)
+                luminance = 0.299 * colour.red() + 0.587 * colour.green() + 0.114 * colour.blue()
+                if luminance > 100 or colour.alpha() == 0:
+                    continue  # icon, text, clock — not the plain background
+                r_sum += colour.red()
+                g_sum += colour.green()
+                b_sum += colour.blue()
+                count += 1
+        if count < 20:  # too little background captured to trust
+            return None
+        return "#{:02x}{:02x}{:02x}".format(
+            round(r_sum / count), round(g_sum / count), round(b_sum / count)
+        )
 
     def _restore_or_default_position(self) -> None:
         if self._settings.widget_x is not None and self._settings.widget_y is not None:
@@ -269,12 +388,16 @@ class TaskbarWidget(QWidget):
             screen = self.screen()
             if screen is not None:
                 area = screen.availableGeometry()
-                self.move(
+                self._move_widget(
                     area.right() - self.width() - 8, area.bottom() - self.height() - 8
                 )
             return
         x, y = win32_taskbar.default_widget_position(taskbar, self.width(), self.height())
-        self._move_widget(x, y)
+        # Apply the manual nudge here — on the auto position, so it re-applies
+        # on every resolution/size change rather than pinning an absolute spot.
+        self._move_widget(
+            x + self._settings.widget_offset_x, y + self._settings.widget_offset_y
+        )
 
     def _move_widget(self, x: int, y: int) -> None:
         if self._attached and self._taskbar_hwnd:
@@ -389,29 +512,40 @@ class TaskbarWidget(QWidget):
             if self._popup.isVisible():
                 self._refresh_popup()
 
+    def apply_display_mode(self) -> None:
+        """Re-lay-out after the presentation mode changed (reads settings)."""
+        self._apply_size()  # a mode changes the width; reposition rides along
+        self.update()
+
     # -- painting -----------------------------------------------------------------
 
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        painter.setBrush(QColor(theme.WIDGET_BG))
+        painter.setBrush(QColor(self._palette.bg))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(self.rect(), 6, 6)
 
         painter.setFont(self._row_font())
         metrics = QFontMetrics(self._row_font())
+        layout = self._layout()
+        mark = self._mark_width(layout)
+        icon_size = self._icon_size()
 
         x = PADDING_H
         for name in self._enabled_providers():
-            self._paint_provider_block(painter, metrics, x, name)
-            x += self._block_width(metrics, name, self._icon_size()) + BLOCK_SPACING
+            self._paint_provider_block(painter, metrics, x, name, layout, mark)
+            x += (
+                self._block_width(metrics, name, icon_size, mark, layout.window_gap)
+                + layout.block_spacing
+            )
 
         if self._sessions_count is not None and self._settings.show_sessions:
             text = f"⚡{self._sessions_count}"
-            painter.setPen(QColor(theme.WIDGET_SUBTEXT))
+            painter.setPen(QColor(self._palette.subtext))
             painter.drawText(
-                x - BLOCK_SPACING + GAP,
+                x - layout.block_spacing + GAP,
                 0,
                 metrics.horizontalAdvance(text),
                 self.height(),
@@ -421,7 +555,13 @@ class TaskbarWidget(QWidget):
         painter.end()
 
     def _paint_provider_block(
-        self, painter: QPainter, metrics: QFontMetrics, x: int, name: str
+        self,
+        painter: QPainter,
+        metrics: QFontMetrics,
+        x: int,
+        name: str,
+        layout: _Layout,
+        mark_width: int,
     ) -> None:
         snapshot = self._snapshots.get(name)
         error = self._errors.get(name)
@@ -442,11 +582,12 @@ class TaskbarWidget(QWidget):
                 if isinstance(error, NoCredentialsError)
                 else "error — retrying"
             )
-            painter.setPen(QColor(theme.WIDGET_SUBTEXT))
+            painter.setPen(QColor(self._palette.subtext))
+            block = self._block_width(metrics, name, icon_size, mark_width, layout.window_gap)
             painter.drawText(
                 content_x,
                 0,
-                self._block_width(metrics, name, icon_size) - icon_size - GAP,
+                block - icon_size - GAP,
                 self.height(),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                 text,
@@ -457,8 +598,10 @@ class TaskbarWidget(QWidget):
         x = content_x
         for label, attribute, template in self._visible_columns(name):
             window = getattr(snapshot, attribute) if snapshot else UsageWindow()
-            self._paint_window_column(painter, metrics, x, label, window, template, stale)
-            x += self._column_width(metrics, template) + WINDOW_GAP
+            self._paint_window_column(
+                painter, metrics, x, label, window, template, stale, layout, mark_width
+            )
+            x += self._column_width(metrics, template, mark_width) + layout.window_gap
 
     def _paint_window_column(
         self,
@@ -469,36 +612,26 @@ class TaskbarWidget(QWidget):
         window: UsageWindow,
         template: str,
         stale: bool,
+        layout: _Layout,
+        mark_width: int,
     ) -> None:
-        label_width = self._label_width(metrics)
-        color = theme.WIDGET_SUBTEXT if stale else theme.WIDGET_TEXT
+        color = self._palette.subtext if stale else self._palette.text
 
-        painter.setPen(QColor(theme.WIDGET_SUBTEXT))
+        painter.setPen(QColor(self._palette.subtext))
         painter.drawText(
             x,
             0,
-            label_width,
+            self._label_width(metrics),
             self.height(),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
             label,
         )
 
-        bar_x = x + label_width + GAP
-        bar_height = max(4, self.height() // 4)
-        bar_y = (self.height() - bar_height) // 2
-        radius = bar_height / 2
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(theme.BAR_TRACK))
-        painter.drawRoundedRect(bar_x, bar_y, BAR_WIDTH, bar_height, radius, radius)
-
-        if window.percent is not None:
-            fill = max(0.0, min(100.0, window.percent)) / 100.0
-            fill_width = int(BAR_WIDTH * fill)
-            if fill_width > 0:
-                painter.setBrush(QColor(theme.status_color(window.percent)))
-                painter.drawRoundedRect(
-                    bar_x, bar_y, fill_width, bar_height, radius, radius
-                )
+        mark_x = x + self._label_width(metrics) + GAP
+        if layout.bar_width:
+            self._paint_bar(painter, mark_x, mark_width, window)
+        else:
+            self._paint_dot(painter, mark_x, mark_width, window)
 
         if window.percent is None:
             text = "?"
@@ -509,10 +642,34 @@ class TaskbarWidget(QWidget):
                 text += f" {reset}"
         painter.setPen(QColor(color))
         painter.drawText(
-            bar_x + BAR_WIDTH + GAP,
+            mark_x + mark_width + GAP,
             0,
             metrics.horizontalAdvance(template),
             self.height(),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
             text,
         )
+
+    def _paint_bar(self, painter: QPainter, x: int, width: int, window: UsageWindow) -> None:
+        bar_height = max(4, self.height() // 4)
+        bar_y = (self.height() - bar_height) // 2
+        radius = bar_height / 2
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(self._palette.track))
+        painter.drawRoundedRect(x, bar_y, width, bar_height, radius, radius)
+
+        if window.percent is not None:
+            fill = max(0.0, min(100.0, window.percent)) / 100.0
+            fill_width = int(width * fill)
+            if fill_width > 0:
+                painter.setBrush(QColor(theme.status_color(window.percent)))
+                painter.drawRoundedRect(x, bar_y, fill_width, bar_height, radius, radius)
+
+    def _paint_dot(self, painter: QPainter, x: int, width: int, window: UsageWindow) -> None:
+        """A single dot coloured by usage — status_color(None) is the grey
+        "no data" swatch, so an empty window still reads as a dot."""
+        diameter = width
+        y = (self.height() - diameter) / 2
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.status_color(window.percent)))
+        painter.drawEllipse(QRectF(x, y, diameter, diameter))
