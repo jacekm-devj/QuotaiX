@@ -9,6 +9,10 @@ from __future__ import annotations
 
 import pytest
 
+# taskbar_widget needs Qt at import time; CI runs the pure-logic tests
+# without PySide6, so skip there (the release workflow still runs these).
+pytest.importorskip("PySide6")
+
 from src.ui.taskbar_widget import _Scale, _scale_for
 from src.ui.win32_taskbar import Rect
 
