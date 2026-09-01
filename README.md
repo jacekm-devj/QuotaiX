@@ -123,7 +123,14 @@ counter simply does not appear.
 |---|---|
 | Settings | `%APPDATA%/QuotaiX/settings.json` |
 | Active sessions | `%APPDATA%/QuotaiX/sessions.json` |
+| Exported limits | `%APPDATA%/QuotaiX/usage.json` |
 | Log | `%TEMP%/quotaix.log` |
+
+`usage.json` is written after every poll and exists for other tools to read —
+a stream deck plugin, a status bar, a script — so that they get the current
+limits without querying the vendor APIs themselves. It contains only provider
+names, percentages and reset times: no tokens, no credentials and no raw API
+responses, so it is safe to copy to another machine.
 
 Handy startup flags:
 

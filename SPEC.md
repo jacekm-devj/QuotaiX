@@ -18,6 +18,10 @@ providers' websites, and so a limit never comes as a surprise mid-work.
    Refresh interval, Start with Windows, Reset position, Quit.
 6. Warning colors: green < 70%, yellow 70–90%, red > 90%.
 7. Background refresh every N seconds (60 by default; configurable).
+8. Export of the current state to `%APPDATA%/QuotaiX/usage.json` after every
+   poll, so other tools (a stream deck plugin, a status bar, a script) read the
+   limits from disk instead of querying the vendor APIs again. Always on, with
+   no setting to turn it off. Details in "Limit export" below.
 
 ## Data sources (hard requirement)
 
@@ -91,6 +95,31 @@ providers' websites, and so a limit never comes as a surprise mid-work.
   `%APPDATA%/QuotaiX/sessions.json`; the widget shows the number of active
   sessions and their projects. The hook architecture mirrors the user's
   existing toast-notifier project.
+
+## Limit export (usage.json)
+
+QuotaiX polls both providers anyway, so it publishes the result for other
+tools: `core/export.py` writes `%APPDATA%/QuotaiX/usage.json` after every
+successful and every failed poll (`app.py`: `_on_snapshot`, `_on_poll_failed`).
+The write is atomic (tmp + `replace`, like `core/settings.py`) and a failure
+only reaches the log — the export must never take down polling or the UI.
+
+- Format: `{"version": 1, "updatedAt": <UTC ISO 8601 with Z>, "providers": [...]}`.
+  A provider entry carries `name`, `label`, `ok`, `error`, `errorText`,
+  `fetchedAt` and `windows` (plus `scoped` and `resetCredits`); consumers
+  ignore fields they do not know.
+- `providers` holds only the providers enabled in the settings, always in the
+  order claude, codex.
+- `windows` holds only the windows a provider really reports — a window with
+  no percentage is left out. Codex having no 5h window is a normal state, not
+  an error. `key`: `session` / `weekly`, `label`: `5h` / `7d`.
+- On an error: `ok: false`, `error` is one of `no_credentials`,
+  `auth_required`, `token_expired`, `request_failed`, `unknown`, and
+  `errorText` is the exception message. The last known `windows` and the
+  `fetchedAt` of the last successful read are kept, so a consumer can grey
+  them out the way the taskbar widget does. Empty until the first success.
+- No secrets: never a token, credentials or `UsageSnapshot.raw` — the file is
+  meant to be copied to another machine (e.g. over a redirected RDP drive).
 
 ## Out of scope (do not implement)
 - Browser cookies and any kind of custom login.

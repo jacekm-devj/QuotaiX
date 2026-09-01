@@ -10,6 +10,7 @@ from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from .core import autostart as autostart_mod
+from .core import export as export_mod
 from .core import sessions as sessions_mod
 from .core import settings as settings_mod
 from .core.poller import Poller
@@ -37,6 +38,7 @@ class QuotaixApp:
         self._app = app
         self._settings: Settings = settings_mod.load()
         self._snapshots: dict[str, UsageSnapshot] = {}
+        self._errors: dict[str, ProviderError] = {}
 
         self._menu = self._build_menu()
         self._trays: dict[str, ProviderTrayIcon] = {}
@@ -261,17 +263,38 @@ class QuotaixApp:
 
     def _on_snapshot(self, provider_name: str, snapshot: UsageSnapshot) -> None:
         self._snapshots[provider_name] = snapshot
+        self._errors.pop(provider_name, None)
         tray = self._trays.get(provider_name)
         if tray is not None:
             tray.update_snapshot(snapshot)
         self._refresh_widget()
+        self._export_usage()
 
     def _on_poll_failed(self, provider_name: str, error: ProviderError) -> None:
+        self._errors[provider_name] = error
         tray = self._trays.get(provider_name)
         if tray is not None:
             tray.show_error(error)
         if self._widget is not None:
             self._widget.show_error(provider_name, error)
+        self._export_usage()
+
+    # -- export for other tools -------------------------------------------
+
+    def _export_usage(self) -> None:
+        """Write usage.json for other tools; never let it break the app.
+
+        The export is a convenience — a full disk or a locked file must not
+        take down polling, so every failure ends in the log and nowhere else.
+        """
+        try:
+            export_mod.write_payload(
+                export_mod.build_payload(
+                    self._snapshots, self._errors, self._settings
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - non-essential side channel
+            log.warning("could not write usage.json: %s", exc)
 
     # -- lifecycle -----------------------------------------------------------
 

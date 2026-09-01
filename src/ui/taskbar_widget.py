@@ -35,11 +35,12 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
+from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QGuiApplication,
     QMouseEvent,
     QPainter,
     QPaintEvent,
@@ -72,6 +73,8 @@ WINDOW_COLUMNS = (
 
 #: Gap left above and below the widget inside the taskbar.
 MARGIN_V = 3
+#: Gap left between the widget and the notification area beside it.
+DEFAULT_MARGIN_H = 8
 #: Used when the taskbar cannot be measured (dev off Windows, vertical bar).
 FALLBACK_TASKBAR_H = 40
 MIN_WIDGET_HEIGHT = 18
@@ -129,6 +132,78 @@ def _layout_for(mode: str) -> _Layout:
 WATCHDOG_INTERVAL_MS = 5000
 
 
+@dataclass(frozen=True)
+class _Scale:
+    """Converts the taskbar's device pixels into the ones Qt lays out in.
+
+    win32 reports device pixels; Qt positions windows in device-independent
+    ones. At 100% scaling the two are the same number, which is why the
+    taskbar's own rectangle could be handed straight to ``move()``. On a
+    monitor at 150% it is not: the widget would be placed a full half-screen
+    past where it belongs — off a 4K desktop entirely.
+
+    ``factor`` is measured from the two rectangles rather than taken from
+    ``devicePixelRatio``, so it stays right whatever rounding policy Qt is
+    using. The origins are kept separately because Qt does not guarantee that
+    a screen starts at the same coordinate in both systems.
+    """
+
+    factor: float = 1.0
+    device_origin: tuple[int, int] = (0, 0)
+    logical_origin: tuple[int, int] = (0, 0)
+
+    def length(self, value: int) -> int:
+        """Convert a width/height/gap to logical pixels."""
+        return round(value / self.factor)
+
+    def device_length(self, value: int) -> int:
+        """Convert a width/height/gap back to device pixels."""
+        return round(value * self.factor)
+
+    def point(self, x: int, y: int) -> tuple[int, int]:
+        """Convert a screen position to logical coordinates."""
+        return (
+            self.logical_origin[0] + round((x - self.device_origin[0]) / self.factor),
+            self.logical_origin[1] + round((y - self.device_origin[1]) / self.factor),
+        )
+
+    def device_point(self, x: int, y: int) -> tuple[int, int]:
+        """Convert a screen position back to device coordinates."""
+        return (
+            self.device_origin[0] + round((x - self.logical_origin[0]) * self.factor),
+            self.device_origin[1] + round((y - self.logical_origin[1]) * self.factor),
+        )
+
+    def rect(self, rect: win32_taskbar.Rect) -> QRect:
+        """Convert a win32 rectangle to a logical one."""
+        left, top = self.point(rect.left, rect.top)
+        return QRect(left, top, self.length(rect.width), self.length(rect.height))
+
+
+def _scale_for(taskbar: win32_taskbar.TaskbarInfo | None) -> _Scale:
+    """Work out the device-to-logical scale of the monitor a taskbar is on.
+
+    Falls back to 1:1 whenever the monitor cannot be paired with a QScreen —
+    which is also the correct answer everywhere off Windows.
+    """
+    if taskbar is None:
+        return _Scale()
+    monitor = win32_taskbar.monitor_for_window(taskbar.hwnd)
+    if monitor is None or monitor.rect.width <= 0:
+        return _Scale()
+    screen = next(
+        (s for s in QGuiApplication.screens() if s.name() == monitor.device), None
+    )
+    if screen is None or screen.geometry().width() <= 0:
+        return _Scale()
+    geometry = screen.geometry()
+    return _Scale(
+        factor=monitor.rect.width / geometry.width(),
+        device_origin=(monitor.rect.left, monitor.rect.top),
+        logical_origin=(geometry.left(), geometry.top()),
+    )
+
+
 def _has_data(window: UsageWindow) -> bool:
     """Whether a provider actually reported this window at all."""
     return window.percent is not None or window.resets_at is not None
@@ -177,12 +252,15 @@ class TaskbarWidget(QWidget):
 
     # -- adaptive metrics --------------------------------------------------
 
+    def _target_taskbar(self) -> win32_taskbar.TaskbarInfo | None:
+        return win32_taskbar.taskbar_for_monitor(self._settings.monitor_index)
+
     def _taskbar_height(self) -> int:
         """Measured height of the target taskbar, with a sane fallback."""
-        taskbar = win32_taskbar.taskbar_for_monitor(self._settings.monitor_index)
+        taskbar = self._target_taskbar()
         if taskbar is None or not taskbar.is_horizontal:
             return FALLBACK_TASKBAR_H
-        return taskbar.rect.height
+        return _scale_for(taskbar).length(taskbar.rect.height)
 
     def _row_font(self) -> QFont:
         font = QFont()
@@ -304,7 +382,7 @@ class TaskbarWidget(QWidget):
         """Win32 styles + positioning. Call after the first show()."""
         hwnd = int(self.winId())
         win32_taskbar.apply_tool_window_style(hwnd)
-        taskbar = win32_taskbar.taskbar_for_monitor(self._settings.monitor_index)
+        taskbar = self._target_taskbar()
         self._taskbar_hwnd = taskbar.hwnd if taskbar else 0
         self._apply_size()  # the taskbar may have changed height (DPI, Win11)
         if (
@@ -341,18 +419,22 @@ class TaskbarWidget(QWidget):
         if taskbar is None:
             return None
         screen = self.screen()
-        rect = taskbar.rect
-        if screen is None or rect.width <= 0 or rect.height <= 0:
+        # grabWindow takes the logical coordinates Qt lays out in, not the
+        # device pixels the taskbar reports.
+        rect = _scale_for(taskbar).rect(taskbar.rect)
+        if screen is None or rect.width() <= 0 or rect.height() <= 0:
             return None
-        shot = screen.grabWindow(0, rect.left, rect.top, rect.width, rect.height).toImage()
+        shot = screen.grabWindow(
+            0, rect.left(), rect.top(), rect.width(), rect.height()
+        ).toImage()
         if shot.isNull() or shot.width() == 0:
             return None
 
         # Our own rectangle, as a fraction of the bar width, so we skip it
         # regardless of the capture's device-pixel scaling.
         geo = self.frameGeometry()
-        self_x0 = (geo.left() - rect.left) / rect.width
-        self_x1 = (geo.right() - rect.left) / rect.width
+        self_x0 = (geo.left() - rect.left()) / rect.width()
+        self_x1 = (geo.right() - rect.left()) / rect.width()
 
         width, height = shot.width(), shot.height()
         rows = (height // 4, height // 2, 3 * height // 4)
@@ -376,13 +458,24 @@ class TaskbarWidget(QWidget):
         )
 
     def _restore_or_default_position(self) -> None:
-        if self._settings.widget_x is not None and self._settings.widget_y is not None:
-            self._move_widget(self._settings.widget_x, self._settings.widget_y)
-            return
+        x, y = self._settings.widget_x, self._settings.widget_y
+        if x is not None and y is not None:
+            if self._on_a_screen(QRect(x, y, self.width(), self.height())):
+                self._move_widget(x, y)
+                return
+            # The monitor it was dragged onto is gone, or shrank. A pinned
+            # position nobody can see is worse than the default one.
+            log.info("saved widget position is off-screen — using the default")
         self.reposition_to_default()
 
+    @staticmethod
+    def _on_a_screen(rect: QRect) -> bool:
+        return any(
+            screen.geometry().intersects(rect) for screen in QGuiApplication.screens()
+        )
+
     def reposition_to_default(self) -> None:
-        taskbar = win32_taskbar.taskbar_for_monitor(self._settings.monitor_index)
+        taskbar = self._target_taskbar()
         if taskbar is None:
             # Dev on non-Windows: bottom-right corner of the work area.
             screen = self.screen()
@@ -392,7 +485,16 @@ class TaskbarWidget(QWidget):
                     area.right() - self.width() - 8, area.bottom() - self.height() - 8
                 )
             return
-        x, y = win32_taskbar.default_widget_position(taskbar, self.width(), self.height())
+        # The anchoring happens in the taskbar's own device pixels — our size
+        # goes in converted, and the position comes back out converted.
+        scale = _scale_for(taskbar)
+        x, y = win32_taskbar.default_widget_position(
+            taskbar,
+            scale.device_length(self.width()),
+            scale.device_length(self.height()),
+            margin=scale.device_length(DEFAULT_MARGIN_H),
+        )
+        x, y = scale.point(x, y)
         # Apply the manual nudge here — on the auto position, so it re-applies
         # on every resolution/size change rather than pinning an absolute spot.
         self._move_widget(
@@ -401,8 +503,13 @@ class TaskbarWidget(QWidget):
 
     def _move_widget(self, x: int, y: int) -> None:
         if self._attached and self._taskbar_hwnd:
-            cx, cy = win32_taskbar.screen_to_taskbar_client(self._taskbar_hwnd, x, y)
-            self.move(cx, cy)
+            scale = _scale_for(self._target_taskbar())
+            cx, cy = win32_taskbar.screen_to_taskbar_client(
+                self._taskbar_hwnd, *scale.device_point(x, y)
+            )
+            # Client coordinates are relative to the taskbar, so only the
+            # lengths need converting back — no origin involved.
+            self.move(scale.length(cx), scale.length(cy))
         else:
             self.move(x, y)
 
@@ -418,19 +525,32 @@ class TaskbarWidget(QWidget):
             return
         # explorer.exe restarted — the taskbar has a new handle.
         log.info("taskbar disappeared (explorer restart?) — re-attaching")
-        taskbar = win32_taskbar.taskbar_for_monitor(self._settings.monitor_index)
+        taskbar = self._target_taskbar()
         if taskbar is None:
             return  # explorer is still coming up; we will retry in 5 s
         self.apply_window_integration()
+
+    def _refit_to_taskbar(self) -> None:
+        """Re-measure and re-place after the display layout changed.
+
+        Repositioning alone is not enough: a different monitor means a
+        different bar height and a different scaling factor, so the widget has
+        to be resized before it can be anchored.
+        """
+        self._apply_size()
+        self._restore_or_default_position()
 
     def nativeEvent(self, event_type, message):  # noqa: N802 - Qt API
         if win32_taskbar.IS_WINDOWS and event_type == b"windows_generic_MSG":
             import ctypes.wintypes
 
             msg = ctypes.wintypes.MSG.from_address(int(message))
-            if msg.message == win32_taskbar.WM_DISPLAYCHANGE:
-                log.info("WM_DISPLAYCHANGE — repositioning the widget")
-                QTimer.singleShot(500, self._restore_or_default_position)
+            if msg.message in (
+                win32_taskbar.WM_DISPLAYCHANGE,
+                win32_taskbar.WM_DPICHANGED,
+            ):
+                log.info("display change (0x%04X) — refitting the widget", msg.message)
+                QTimer.singleShot(500, self._refit_to_taskbar)
         return super().nativeEvent(event_type, message)
 
     # -- mouse: drag, and click to open the detail panel ----------------------
