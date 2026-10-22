@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import subprocess
 import sys
 import time
@@ -322,11 +323,28 @@ def parse_rate_limit_headers(headers: Mapping[str, str]) -> tuple[UsageWindow, U
     )
 
 
+#: Where the native installer puts the CLI — not always on a GUI app's PATH.
+NATIVE_CLI_PATH = (
+    Path.home() / ".local" / "bin" / ("claude.exe" if sys.platform == "win32" else "claude")
+)
+
+
 def _resolve_cli_command() -> list[str]:
-    """Command that launches the Claude CLI (on Windows npm installs a .cmd)."""
-    if sys.platform == "win32":
-        return ["cmd.exe", "/c", "claude.cmd", "-p", "."]
-    return ["claude", "-p", "."]
+    """Command that launches the Claude CLI with a minimal prompt.
+
+    Two installs exist: the native one (``claude.exe`` in ``~/.local/bin``)
+    and npm's (a ``claude.cmd`` shim). Looking only for the shim left native
+    installs without token refresh, so search PATH for either, then the
+    native location. A batch shim has to run through ``cmd.exe``.
+    """
+    found = shutil.which("claude")
+    if found is None and NATIVE_CLI_PATH.exists():
+        found = str(NATIVE_CLI_PATH)
+    if found is None:
+        found = "claude.cmd" if sys.platform == "win32" else "claude"
+    if found.lower().endswith((".cmd", ".bat")):
+        return ["cmd.exe", "/c", found, "-p", "."]
+    return [found, "-p", "."]
 
 
 def cli_refresh_token(config_dir: Path | None = None) -> None:

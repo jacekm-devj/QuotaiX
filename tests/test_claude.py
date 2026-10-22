@@ -402,3 +402,20 @@ class TestCliRefreshEnvironment:
     def test_default_account_drops_an_inherited_config_dir(self, captured_env) -> None:
         claude_mod.cli_refresh_token()
         assert "CLAUDE_CONFIG_DIR" not in captured_env
+
+
+class TestResolveCliCommand:
+    def test_native_exe_on_path_runs_directly(self, monkeypatch) -> None:
+        monkeypatch.setattr(claude_mod.shutil, "which", lambda name: r"C:\bin\claude.EXE")
+        assert claude_mod._resolve_cli_command() == [r"C:\bin\claude.EXE", "-p", "."]
+
+    def test_npm_shim_runs_through_cmd(self, monkeypatch) -> None:
+        monkeypatch.setattr(claude_mod.shutil, "which", lambda name: r"C:\npm\claude.CMD")
+        assert claude_mod._resolve_cli_command()[:3] == ["cmd.exe", "/c", r"C:\npm\claude.CMD"]
+
+    def test_falls_back_to_the_native_install_dir(self, monkeypatch, tmp_path: Path) -> None:
+        native = tmp_path / "claude.exe"
+        native.write_text("", encoding="utf-8")
+        monkeypatch.setattr(claude_mod.shutil, "which", lambda name: None)
+        monkeypatch.setattr(claude_mod, "NATIVE_CLI_PATH", native)
+        assert claude_mod._resolve_cli_command()[0] == str(native)
