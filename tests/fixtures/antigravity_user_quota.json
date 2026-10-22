@@ -1,0 +1,9 @@
+{
+  "buckets": [
+    {"tokenType": "WTUS", "modelId": "chat_20706", "remainingFraction": 1},
+    {"resetTime": "2026-10-22T13:07:10Z", "tokenType": "WTUS", "modelId": "claude-opus-5-5-high", "remainingFraction": 1},
+    {"resetTime": "2026-10-22T12:14:25Z", "tokenType": "WTUS", "modelId": "gemini-2.5-flash", "remainingFraction": 0.9983832},
+    {"resetTime": "2026-10-22T12:14:25Z", "tokenType": "WTUS", "modelId": "gemini-3-flash", "remainingFraction": 0.9983832},
+    {"resetTime": "2026-10-22T13:07:10Z", "tokenType": "WTUS", "modelId": "gpt-oss-120b-medium", "remainingFraction": 1}
+  ]
+}

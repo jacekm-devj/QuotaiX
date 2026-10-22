@@ -76,6 +76,14 @@ never signs in on its own:
 |---|---|---|
 | Claude Code | `~/.claude/.credentials.json` (including from a WSL distro) | `api.anthropic.com/api/oauth/usage` |
 | Codex | `$CODEX_HOME/auth.json` or `~/.codex/auth.json` | `chatgpt.com/backend-api/wham/usage` |
+| Antigravity (`agy`, off by default) | Windows Credential Manager entry `gemini:antigravity` | `daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary` |
+
+Antigravity's endpoints are undocumented and were read off the CLI itself.
+Its widget block shows the Gemini group's windows; other model groups (Claude
+and GPT, Gemini 4 Argon) appear as per-model rows in the detail panel. As of
+October 2026 the server returns only the Claude/GPT group to third-party
+clients, so Gemini's 5h window comes from per-model quotas and its weekly
+window and Argon are not shown yet.
 
 The refresh cycle (every 60 s by default, configurable from the menu):
 
@@ -90,6 +98,25 @@ The refresh cycle (every 60 s by default, configurable from the menu):
    crashes the app — the widget shows "?" and retries with a growing delay
    (exponential backoff, capped at 15 min); the previous values stay visible,
    dimmed.
+
+### A second Claude subscription
+
+A Claude account kept in its own CLI config dir (started with
+`CLAUDE_CONFIG_DIR=~/.claude-work claude`) is found automatically: every
+`~/.claude-<name>` dir holding a `.credentials.json` becomes an account
+labelled after `<name>` ("Work"). It gets its own block on the widget — the
+Clawd mark with the label's first letter as a badge — its own tray icon, a
+toggle under Models and an entry named `claude-work` in `usage.json`. Dirs are
+looked up at startup, so restart QuotaiX after signing in to a new one.
+
+To rename one, change its badge, or add a dir named differently, list it in
+settings.json — an entry for a discovered dir overrides it:
+
+```json
+"claude_accounts": [
+  {"label": "Work", "config_dir": "C:/Users/me/.claude-work", "badge": "W"}
+]
+```
 
 ### Interface elements
 

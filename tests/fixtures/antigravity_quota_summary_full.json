@@ -1,0 +1,25 @@
+{
+  "groups": [
+    {
+      "buckets": [
+        {"bucketId": "1p-weekly", "displayName": "Weekly Limit Remaining", "window": "weekly", "resetTime": "2026-10-29T07:14:25Z", "remainingFraction": 0.9995},
+        {"bucketId": "1p-5h", "displayName": "Five Hour Limit Remaining", "window": "5h", "resetTime": "2026-10-22T12:14:25Z", "remainingFraction": 0.9984}
+      ],
+      "displayName": "Gemini models",
+      "description": "Models within this group: Gemini Flash, Gemini Pro"
+    },
+    {
+      "buckets": [
+        {"bucketId": "3p-weekly", "displayName": "Weekly Limit Remaining", "window": "weekly", "resetTime": "2026-10-29T08:21:17Z", "remainingFraction": 1},
+        {"bucketId": "3p-5h", "displayName": "Five Hour Limit Remaining", "window": "5h", "resetTime": "2026-10-22T13:21:17Z", "remainingFraction": 0.75}
+      ],
+      "displayName": "Claude and GPT models"
+    },
+    {
+      "buckets": [
+        {"bucketId": "argon-weekly", "displayName": "Gemini 4 Argon Weekly Limit", "window": "weekly", "resetTime": "2026-10-29T07:14:25Z", "remainingFraction": 0.9901}
+      ],
+      "displayName": "Gemini 4 Argon"
+    }
+  ]
+}

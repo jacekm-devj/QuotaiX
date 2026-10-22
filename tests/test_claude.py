@@ -356,3 +356,49 @@ class TestUsageEndpointThrottling:
         state["now"] += 60
         provider.fetch()
         assert calls.usage == 2
+
+
+class TestSeparateConfigDir:
+    """A second subscription lives in its own CLI config dir."""
+
+    def test_reads_credentials_from_the_config_dir(self, tmp_path: Path) -> None:
+        (tmp_path / ".credentials.json").write_text(
+            load_fixture("claude_credentials.json"), encoding="utf-8"
+        )
+        provider = ClaudeProvider(config_dir=tmp_path, name="claude-work")
+        assert provider._read_credentials().source == tmp_path / ".credentials.json"
+
+    def test_missing_file_does_not_fall_back_to_wsl(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr(
+            claude_mod, "list_wsl_distros", lambda: pytest.fail("WSL probed")
+        )
+        provider = ClaudeProvider(config_dir=tmp_path)
+        assert provider._read_credentials() is None
+
+    def test_name_and_display_name_are_per_instance(self, tmp_path: Path) -> None:
+        extra = ClaudeProvider(config_dir=tmp_path, name="claude-work", display_name="W")
+        assert (extra.name, extra.display_name) == ("claude-work", "W")
+        assert ClaudeProvider().name == "claude"
+
+
+class TestCliRefreshEnvironment:
+    @pytest.fixture
+    def captured_env(self, monkeypatch) -> dict:
+        captured: dict = {}
+
+        def fake_run(cmd, **kwargs):
+            captured.update(kwargs["env"])
+
+        monkeypatch.setattr(claude_mod.subprocess, "run", fake_run)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/inherited")
+        return captured
+
+    def test_extra_account_refreshes_its_own_config_dir(
+        self, captured_env, tmp_path: Path
+    ) -> None:
+        claude_mod.cli_refresh_token(tmp_path)
+        assert captured_env["CLAUDE_CONFIG_DIR"] == str(tmp_path)
+
+    def test_default_account_drops_an_inherited_config_dir(self, captured_env) -> None:
+        claude_mod.cli_refresh_token()
+        assert "CLAUDE_CONFIG_DIR" not in captured_env

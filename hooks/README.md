@@ -63,6 +63,11 @@ the distro, pointing at the script through its Windows drive path, e.g.
 `python3 /mnt/c/repos/QuotaiX/hooks/quotaix_hook.py` — the script writes to
 the config directory of whichever environment it runs in.
 
+A second Claude subscription in its own config dir (`CLAUDE_CONFIG_DIR`,
+e.g. `~/.claude-work`) reads its own `settings.json` there — add the same
+entries to it. All accounts write to the one `sessions.json`, so ⚡n counts
+the sessions of every account that has the hooks.
+
 ## How it works
 
 | Event | Effect |

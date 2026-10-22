@@ -2,7 +2,7 @@
 
 The widget itself is bounded by the taskbar height (often only 30 px), so it
 can show the essentials and nothing more. This panel is where the full
-picture goes — and where it grows: add rows in ``_build_provider_section``
+picture goes — and where it grows: add rows in ``_add_provider_rows``
 and they appear here without touching the widget's tight layout.
 """
 
@@ -11,21 +11,25 @@ from __future__ import annotations
 import time
 from datetime import datetime
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QGridLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QFont, QGuiApplication
+from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QVBoxLayout, QWidget
 
+from ..core.accounts import Account
 from ..providers import NoCredentialsError, ProviderError, UsageSnapshot, UsageWindow
 from ..providers.base import DATE_THRESHOLD_S
 from . import theme
 
-PROVIDER_TITLES = {"claude": "Claude Code", "codex": "Codex"}
-
 #: (row label, UsageSnapshot attribute) — extend here to show more windows.
 WINDOW_ROWS = (("5h", "session"), ("7d", "weekly"))
 
-FONT_PX = 12
-TITLE_FONT_PX = 13
+FONT_PX = 14
+TITLE_FONT_PX = 16
+#: Grid spacing: between columns, between rows, and the extra space above a
+#: provider's title so each account reads as its own group.
+COLUMN_SPACING = 18
+ROW_SPACING = 6
+SECTION_SPACING = 10
 #: How long after closing to ignore a re-open click (the click that dismisses
 #: a Qt popup also lands on the widget underneath).
 REOPEN_GUARD_S = 0.25
@@ -94,8 +98,8 @@ class DetailPopup(QWidget):
         )
         self._closed_at = 0.0
         self._root = QVBoxLayout(self)
-        self._root.setContentsMargins(14, 12, 14, 12)
-        self._root.setSpacing(10)
+        self._root.setContentsMargins(18, 16, 18, 16)
+        self._root.setSpacing(14)
 
     # -- open/close -------------------------------------------------------
 
@@ -108,11 +112,22 @@ class DetailPopup(QWidget):
         return (time.monotonic() - self._closed_at) < REOPEN_GUARD_S
 
     def show_above(self, anchor_left: int, anchor_top: int, anchor_width: int) -> None:
-        """Place the panel directly above the widget, right edges aligned."""
+        """Place the panel directly above the widget, right edges aligned.
+
+        The screen is the one under the widget, not ``self.screen()`` — that
+        is wherever the panel was last shown (the primary screen at first),
+        and clamping to it would drag the panel off a widget on another
+        monitor. It is set before sizing so a monitor with another DPI scale
+        lays the panel out at its own scale.
+        """
+        screen = QGuiApplication.screenAt(QPoint(anchor_left + anchor_width // 2, anchor_top))
+        if screen is not None:
+            self.setScreen(screen)
+        else:
+            screen = self.screen()
         self.adjustSize()
         x = anchor_left + anchor_width - self.width()
         y = anchor_top - self.height() - 6
-        screen = self.screen()
         if screen is not None:
             area = screen.availableGeometry()
             x = max(area.left() + 4, min(x, area.right() - self.width() - 4))
@@ -127,41 +142,56 @@ class DetailPopup(QWidget):
         self,
         snapshots: dict[str, UsageSnapshot],
         errors: dict[str, ProviderError],
-        enabled: list[str],
+        enabled: list[Account],
         sessions_count: int | None,
     ) -> None:
         """Rebuild the panel contents from the current state."""
         _clear_layout(self._root)
-        for name in enabled:
-            self._root.addLayout(
-                self._build_provider_section(name, snapshots.get(name), errors.get(name))
+        # One grid for every provider, so the percentages and reset times of
+        # all accounts line up in the same columns.
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(COLUMN_SPACING)
+        grid.setVerticalSpacing(ROW_SPACING)
+        grid.setColumnStretch(2, 1)
+        row = 0
+        for index, account in enumerate(enabled):
+            if index:
+                grid.setRowMinimumHeight(row, SECTION_SPACING)
+                grid.addWidget(self._divider(), row, 0, 1, 3)
+                row += 1
+            row = self._add_provider_rows(
+                grid,
+                row,
+                account.display_name,
+                snapshots.get(account.name),
+                errors.get(account.name),
             )
+        self._root.addLayout(grid)
         footer = self._build_footer(snapshots, sessions_count)
         if footer is not None:
             self._root.addWidget(footer)
         self.adjustSize()
 
-    def _build_provider_section(
+    def _add_provider_rows(
         self,
-        name: str,
+        grid: QGridLayout,
+        row: int,
+        title_text: str,
         snapshot: UsageSnapshot | None,
         error: ProviderError | None,
-    ) -> QGridLayout:
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(3)
-
-        title = QLabel(PROVIDER_TITLES.get(name, name))
+    ) -> int:
+        """Add one provider's rows to ``grid`` from ``row``; return the next free row."""
+        title = QLabel(title_text)
         title_font = QFont()
         title_font.setPixelSize(TITLE_FONT_PX)
         title_font.setBold(True)
         title.setFont(title_font)
-        grid.addWidget(title, 0, 0, 1, 3)
+        grid.addWidget(title, row, 0, 1, 3)
 
         if snapshot is None:
-            grid.addWidget(self._muted(self._error_text(error)), 1, 0, 1, 3)
-            return grid
+            grid.addWidget(self._muted(self._error_text(error)), row + 1, 0, 1, 3)
+            return row + 2
 
         # Only windows the vendor actually reports — Codex has had no 5 h
         # window since July 2026, and an empty "5h —" row would imply one.
@@ -171,10 +201,9 @@ class DetailPopup(QWidget):
             if _has_data(getattr(snapshot, attribute))
         ]
         if not rows and not snapshot.scoped:
-            grid.addWidget(self._muted("no data"), 1, 0, 1, 3)
-            return grid
+            grid.addWidget(self._muted("no data"), row + 1, 0, 1, 3)
+            return row + 2
 
-        row = 0
         for label, window in rows:
             row += 1
             grid.addWidget(self._muted(label), row, 0)
@@ -203,7 +232,7 @@ class DetailPopup(QWidget):
             grid.addWidget(
                 self._muted(f"stale — {self._error_text(error)}"), row, 0, 1, 3
             )
-        return grid
+        return row + 1
 
     def _build_footer(
         self, snapshots: dict[str, UsageSnapshot], sessions_count: int | None
@@ -221,6 +250,12 @@ class DetailPopup(QWidget):
         return self._muted("  ·  ".join(parts))
 
     # -- small label helpers ------------------------------------------------
+
+    def _divider(self) -> QFrame:
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet(f"background: {theme.BAR_TRACK}; border: none;")
+        return line
 
     def _base_font(self) -> QFont:
         font = QFont()

@@ -11,10 +11,12 @@ from .base import (
     UsageSnapshot,
     UsageWindow,
 )
+from .antigravity import AntigravityProvider
 from .claude import ClaudeProvider
 from .codex import CodexProvider
 
 __all__ = [
+    "AntigravityProvider",
     "AuthRequiredError",
     "ClaudeProvider",
     "CodexProvider",

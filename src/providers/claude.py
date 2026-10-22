@@ -17,6 +17,9 @@ Data source (see SPEC.md — hard requirement):
 * Expired token: run ``claude -p .`` locally (the CLI refreshes the token and
   rewrites the file), then read the file again. We never refresh the token
   ourselves and never write credentials.
+* A second subscription lives in its own Claude config dir (the CLI's
+  ``CLAUDE_CONFIG_DIR``, e.g. ``~/.claude-work``): the same files, read from
+  that dir, and the CLI refresh runs with ``CLAUDE_CONFIG_DIR`` pointing at it.
 
 Format derived from CodeZeno/Claude-Code-Usage-Monitor (src/poller.rs).
 """
@@ -326,17 +329,24 @@ def _resolve_cli_command() -> list[str]:
     return ["claude", "-p", "."]
 
 
-def cli_refresh_token() -> None:
+def cli_refresh_token(config_dir: Path | None = None) -> None:
     """Run the local Claude CLI with a minimal prompt so that the CLI itself
     refreshes the OAuth token and rewrites .credentials.json. Best-effort —
-    failures are logged, the outcome is judged by re-reading the file."""
+    failures are logged, the outcome is judged by re-reading the file.
+
+    ``config_dir`` selects the account: the CLI gets it as
+    ``CLAUDE_CONFIG_DIR``; None means the default ``~/.claude``, so an
+    inherited ``CLAUDE_CONFIG_DIR`` is dropped rather than refreshing some
+    other account's token."""
     cmd = _resolve_cli_command()
     log.info("refreshing Claude token via CLI: %s", cmd[0])
     try:
-        env_overrides = {"CLAUDECODE": "", "CLAUDE_CODE_ENTRYPOINT": ""}
+        env_overrides = {"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CONFIG_DIR"}
         import os
 
         env = {k: v for k, v in os.environ.items() if k not in env_overrides}
+        if config_dir is not None:
+            env["CLAUDE_CONFIG_DIR"] = str(config_dir)
         subprocess.run(
             cmd,
             stdin=subprocess.DEVNULL,
@@ -357,8 +367,26 @@ class ClaudeProvider(Provider):
     name = "claude"
     display_name = "Claude Code"
 
-    def __init__(self, credentials_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        credentials_path: Path | None = None,
+        *,
+        config_dir: Path | None = None,
+        name: str | None = None,
+        display_name: str | None = None,
+    ) -> None:
+        """``config_dir`` reads another account's Claude config dir instead of
+        ``~/.claude``; such an account never falls back to WSL, which would
+        find the default account there. ``name``/``display_name`` tell the
+        accounts apart in the UI and must be unique per provider instance."""
+        if config_dir is not None:
+            credentials_path = credentials_path or config_dir / ".credentials.json"
         self._credentials_path = credentials_path or default_credentials_path()
+        self._config_dir = config_dir
+        if name is not None:
+            self.name = name
+        if display_name is not None:
+            self.display_name = display_name
         #: time.monotonic() before which the usage endpoint is not worth
         #: asking; 0 = ask now. See USAGE_THROTTLE_COOLDOWN_S.
         self._usage_retry_at = 0.0
@@ -370,7 +398,7 @@ class ClaudeProvider(Provider):
         try:
             content = path.read_text(encoding="utf-8")
         except OSError:
-            return self._read_wsl_credentials()
+            return None if self._config_dir else self._read_wsl_credentials()
         creds = parse_credentials(content, path)
         if creds is None:
             log.warning("unknown credentials file structure: %s", path)
@@ -395,7 +423,7 @@ class ClaudeProvider(Provider):
             if creds.wsl_distro:
                 cli_refresh_token_wsl(creds.wsl_distro)
             else:
-                cli_refresh_token()
+                cli_refresh_token(self._config_dir)
             creds = self._read_credentials()
             if creds is None or creds.is_expired():
                 raise TokenExpiredError(

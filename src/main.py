@@ -14,9 +14,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .core import accounts
+from .core import settings as settings_mod
 from .providers import (
-    ClaudeProvider,
-    CodexProvider,
     NoCredentialsError,
     Provider,
     ProviderError,
@@ -52,8 +52,11 @@ def format_snapshot(snapshot: UsageSnapshot, display_name: str) -> str:
 
 
 def run_cli() -> int:
-    """Print both providers' limits once (stage 1)."""
-    providers: list[Provider] = [ClaudeProvider(), CodexProvider()]
+    """Print every configured account's limits once (stage 1)."""
+    providers: list[Provider] = [
+        accounts.make_provider(account)
+        for account in accounts.all_accounts(settings_mod.load())
+    ]
     exit_code = 0
     for provider in providers:
         try:

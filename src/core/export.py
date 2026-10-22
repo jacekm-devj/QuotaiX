@@ -16,7 +16,9 @@ Like ``core/settings.py`` this module is pure logic with no Qt dependency.
 Format (version 1)
 ------------------
 ``providers`` lists only the providers enabled in the settings, in a fixed
-order (claude, codex), and ``windows`` lists only the windows a provider
+order (claude, extra Claude accounts such as ``claude-work``, codex,
+antigravity), each with a ``kind`` ("claude" | "codex" | "antigravity") naming
+the vendor, and ``windows`` lists only the windows a provider
 really reports — Codex currently has no 5h window, which is a normal state
 and not an error. On a failed poll the entry keeps the last known windows
 together with the ``fetchedAt`` of that last successful read, so a consumer
@@ -34,8 +36,6 @@ from typing import Any
 
 from ..providers import (
     AuthRequiredError,
-    ClaudeProvider,
-    CodexProvider,
     NoCredentialsError,
     ProviderError,
     RequestFailedError,
@@ -43,6 +43,7 @@ from ..providers import (
     UsageSnapshot,
     UsageWindow,
 )
+from .accounts import Account, enabled_accounts
 from .settings import Settings, settings_dir
 
 log = logging.getLogger(__name__)
@@ -50,12 +51,6 @@ log = logging.getLogger(__name__)
 #: Bumped only on a breaking change — consumers ignore unknown fields, so
 #: adding one does not need a new version.
 FORMAT_VERSION = 1
-
-#: Providers in the order they appear in the file, with their display names.
-PROVIDER_LABELS: tuple[tuple[str, str], ...] = (
-    (ClaudeProvider.name, ClaudeProvider.display_name),
-    (CodexProvider.name, CodexProvider.display_name),
-)
 
 #: The two account-wide windows, as ``(snapshot attribute, key, label)``.
 WINDOW_LABELS: tuple[tuple[str, str, str], ...] = (
@@ -95,11 +90,9 @@ def build_payload(
         A JSON-serialisable dict in the version 1 format.
     """
     now = now or datetime.now(timezone.utc)
-    enabled = _enabled_provider_names(settings)
     providers = [
-        _provider_entry(name, label, snapshots.get(name), errors.get(name))
-        for name, label in PROVIDER_LABELS
-        if name in enabled
+        _provider_entry(account, snapshots.get(account.name), errors.get(account.name))
+        for account in enabled_accounts(settings)
     ]
     return {
         "version": FORMAT_VERSION,
@@ -120,25 +113,16 @@ def write_payload(payload: Mapping[str, Any], path: Path | None = None) -> None:
     tmp.replace(path)
 
 
-def _enabled_provider_names(settings: Settings) -> list[str]:
-    names: list[str] = []
-    if settings.claude_enabled:
-        names.append("claude")
-    if settings.codex_enabled:
-        names.append("codex")
-    return names
-
-
 def _provider_entry(
-    name: str,
-    label: str,
+    account: Account,
     snapshot: UsageSnapshot | None,
     error: ProviderError | None,
 ) -> dict[str, Any]:
     """Describe one provider, keeping the last known values on an error."""
     return {
-        "name": name,
-        "label": label,
+        "name": account.name,
+        "kind": account.kind,
+        "label": account.display_name,
         "ok": error is None,
         "error": _error_code(error) if error is not None else None,
         "errorText": str(error) if error is not None else None,

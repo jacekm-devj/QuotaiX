@@ -9,19 +9,14 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from .core import accounts
 from .core import autostart as autostart_mod
 from .core import export as export_mod
 from .core import sessions as sessions_mod
 from .core import settings as settings_mod
 from .core.poller import Poller
 from .core.settings import Settings
-from .providers import (
-    ClaudeProvider,
-    CodexProvider,
-    Provider,
-    ProviderError,
-    UsageSnapshot,
-)
+from .providers import Provider, ProviderError, UsageSnapshot
 from .ui import taskbar_widget, win32_taskbar
 from .ui.taskbar_widget import TaskbarWidget
 from .ui.tray import ProviderTrayIcon
@@ -69,12 +64,10 @@ class QuotaixApp:
     # -- providers -------------------------------------------------------
 
     def _enabled_providers(self) -> list[Provider]:
-        providers: list[Provider] = []
-        if self._settings.claude_enabled:
-            providers.append(ClaudeProvider())
-        if self._settings.codex_enabled:
-            providers.append(CodexProvider())
-        return providers
+        return [
+            accounts.make_provider(account)
+            for account in accounts.enabled_accounts(self._settings)
+        ]
 
     # -- context menu (SPEC item 5) ---------------------------------------
 
@@ -86,14 +79,13 @@ class QuotaixApp:
         menu.addAction(refresh)
 
         models = menu.addMenu("Models")
-        self._claude_action = QAction("Claude Code", models, checkable=True)
-        self._claude_action.setChecked(self._settings.claude_enabled)
-        self._claude_action.toggled.connect(partial(self._set_provider_enabled, "claude"))
-        models.addAction(self._claude_action)
-        self._codex_action = QAction("Codex", models, checkable=True)
-        self._codex_action.setChecked(self._settings.codex_enabled)
-        self._codex_action.toggled.connect(partial(self._set_provider_enabled, "codex"))
-        models.addAction(self._codex_action)
+        self._provider_actions: dict[str, QAction] = {}
+        for account in accounts.all_accounts(self._settings):
+            action = QAction(account.display_name, models, checkable=True)
+            action.setChecked(account.enabled)
+            action.toggled.connect(partial(self._set_provider_enabled, account.name))
+            models.addAction(action)
+            self._provider_actions[account.name] = action
 
         intervals = menu.addMenu("Refresh interval")
         group = QActionGroup(intervals)
@@ -142,8 +134,8 @@ class QuotaixApp:
 
     def _rebuild_trays(self) -> None:
         wanted = {
-            "claude": ("Claude Code", self._settings.claude_enabled),
-            "codex": ("Codex", self._settings.codex_enabled),
+            account.name: (account.display_name, account.enabled)
+            for account in accounts.all_accounts(self._settings)
         }
         for name, (display, enabled) in wanted.items():
             tray = self._trays.get(name)
@@ -161,18 +153,12 @@ class QuotaixApp:
     # -- menu actions ------------------------------------------------------
 
     def _set_provider_enabled(self, name: str, enabled: bool) -> None:
-        if name == "claude":
-            self._settings.claude_enabled = enabled
-        else:
-            self._settings.codex_enabled = enabled
-        # Do not let both be turned off — the app would have nothing to show.
-        if not self._settings.claude_enabled and not self._settings.codex_enabled:
-            if name == "claude":
-                self._settings.codex_enabled = True
-                self._codex_action.setChecked(True)
-            else:
-                self._settings.claude_enabled = True
-                self._claude_action.setChecked(True)
+        accounts.set_enabled(self._settings, name, enabled)
+        # Do not let the last one be turned off — the app would have nothing
+        # to show. Re-checking re-enters here with enabled=True, which saves.
+        if not accounts.enabled_accounts(self._settings):
+            self._provider_actions[name].setChecked(True)
+            return
         settings_mod.save(self._settings)
         self._rebuild_trays()
         self._poller.set_providers(self._enabled_providers())

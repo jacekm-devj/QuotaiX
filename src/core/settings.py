@@ -10,7 +10,7 @@ import json
 import logging
 import os
 import sys
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +40,9 @@ class Settings:
     refresh_interval_s: int = 60
     claude_enabled: bool = True
     codex_enabled: bool = True
+    # Off by default: unlike the two above it is not what most users run,
+    # and an enabled provider without a signed-in CLI shows "sign in".
+    antigravity_enabled: bool = False
     autostart: bool = False
     widget_visible: bool = True
     # Widget position (px, virtual desktop coordinates); None = auto.
@@ -66,6 +69,10 @@ class Settings:
     # Widget background. None = sample the taskbar and match it automatically;
     # a hex string like "#182431" pins an explicit colour instead.
     widget_bg: str | None = None
+    # Further Claude subscriptions, each in its own CLI config dir, e.g.
+    # [{"label": "Work", "config_dir": "C:/Users/me/.claude-work"}].
+    # Format and optional keys: core/accounts.py.
+    claude_accounts: list[dict[str, Any]] = field(default_factory=list)
 
     def clamped_interval(self) -> int:
         return max(MIN_REFRESH_INTERVAL_S, int(self.refresh_interval_s))

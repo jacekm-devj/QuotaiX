@@ -97,6 +97,19 @@ class TestBuildPayload:
         )
         assert [p["name"] for p in claude_only["providers"]] == ["claude"]
 
+    def test_extra_claude_account_is_exported_with_its_kind(self) -> None:
+        settings = Settings(
+            claude_accounts=[{"label": "Work", "config_dir": "C:/x/.claude-work"}]
+        )
+        snapshots = {"claude": claude_snapshot(), "claude-work": claude_snapshot()}
+        payload = build_payload(snapshots, {}, settings, now=NOW)
+        entries = [(p["name"], p["kind"], p["label"]) for p in payload["providers"]]
+        assert entries == [
+            ("claude", "claude", "Claude Code"),
+            ("claude-work", "claude", "Claude Code · Work"),
+            ("codex", "codex", "Codex"),
+        ]
+
     def test_error_keeps_last_known_values(self) -> None:
         payload = build_payload(
             {"claude": claude_snapshot()},

@@ -26,14 +26,19 @@ Codex
     ``datas=`` entry and no ``sys._MEIPASS`` lookup — one less thing to break
     between "runs from source" and "runs as an exe".
 
-Both marks are used nominatively: to label the vendor's own product in a tool
+Antigravity
+    No vector logo ships with the CLI, so the mark is drawn: an arch in
+    Google's four colours, echoing the product's arch-shaped logo without
+    reproducing it. Swap it for the real mark if one becomes available.
+
+All marks are used nominatively: to label the vendor's own product in a tool
 that reports that product's usage. Neither vendor endorses QuotaiX.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtSvg import QSvgRenderer
 
 #: Clawd, one character per logical pixel — legible as art in the source, so
@@ -61,6 +66,18 @@ CLAWD_PIXELS = (
 CLAUDE_COLOR = "#d77757"
 
 CODEX_COLOR = "#e8e9ed"
+
+#: Antigravity arch: gradient stops left to right, and stroke width as a
+#: fraction of the mark.
+ANTIGRAVITY_COLORS = ("#4285f4", "#34a853", "#fbbc05", "#ea4335")
+ANTIGRAVITY_STROKE_RATIO = 0.22
+
+#: Account badge: a filled disc in the mark's bottom-right corner carrying
+#: one letter. Dark with light text so it stands out on the orange Clawd.
+BADGE_RATIO = 0.6
+BADGE_FILL = "#1f1f1f"
+BADGE_TEXT = "#ffffff"
+BADGE_FONT_RATIO = 0.8
 
 #: Codex logo, viewBox 0 0 24 24, single evenodd path. ``currentColor`` is
 #: substituted at draw time.
@@ -131,20 +148,81 @@ def _draw_clawd(painter: QPainter, rect: QRectF, color: QColor) -> None:
     painter.restore()
 
 
-def draw_provider_mark(painter: QPainter, name: str, rect: QRectF, dimmed: bool = False) -> None:
+def _draw_antigravity(painter: QPainter, rect: QRectF, dimmed: bool) -> None:
+    """Draw an arch — two legs joined by a half circle — filling ``rect``."""
+    stroke = rect.width() * ANTIGRAVITY_STROKE_RATIO
+    inner = rect.adjusted(stroke / 2, stroke / 2, -stroke / 2, -stroke / 2)
+    radius = inner.width() / 2
+    path = QPainterPath(QPointF(inner.left(), inner.bottom()))
+    path.lineTo(inner.left(), inner.top() + radius)
+    path.arcTo(QRectF(inner.left(), inner.top(), inner.width(), inner.width()), 180, -180)
+    path.lineTo(inner.right(), inner.bottom())
+
+    gradient = QLinearGradient(rect.topLeft(), rect.topRight())
+    for index, color in enumerate(ANTIGRAVITY_COLORS):
+        gradient.setColorAt(index / (len(ANTIGRAVITY_COLORS) - 1), QColor(color))
+    pen = QPen(gradient, stroke)
+    pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+
+    painter.save()
+    if dimmed:
+        painter.setOpacity(0.5)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(pen)
+    painter.drawPath(path)
+    painter.restore()
+
+
+def _draw_badge(painter: QPainter, rect: QRectF, letter: str, dimmed: bool) -> None:
+    """Draw ``letter`` on a disc in the bottom-right corner of ``rect``.
+
+    Two accounts of one vendor share a mark; the badge is what tells them
+    apart without widening the widget.
+    """
+    size = rect.width() * BADGE_RATIO
+    disc = QRectF(rect.right() - size, rect.bottom() - size, size, size)
+    font = QFont()
+    font.setPixelSize(max(1, round(size * BADGE_FONT_RATIO)))
+    font.setBold(True)
+
+    painter.save()
+    if dimmed:
+        painter.setOpacity(0.5)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(BADGE_FILL))
+    painter.drawEllipse(disc)
+    painter.setFont(font)
+    painter.setPen(QColor(BADGE_TEXT))
+    painter.drawText(disc, Qt.AlignmentFlag.AlignCenter, letter)
+    painter.restore()
+
+
+def draw_provider_mark(
+    painter: QPainter,
+    kind: str,
+    rect: QRectF,
+    dimmed: bool = False,
+    badge: str | None = None,
+) -> None:
     """Draw a provider's product mark inside ``rect`` (assumed square).
 
-    Unknown providers draw nothing rather than raising — a missing mark is a
+    ``kind`` is the vendor ("claude" | "codex" | "antigravity"), not the account name; an
+    extra account of that vendor passes its ``badge`` letter on top.
+    Unknown kinds draw nothing rather than raising — a missing mark is a
     cosmetic problem, and this runs inside paintEvent.
     """
-    if name == "claude":
+    if kind == "claude":
         color = QColor(CLAUDE_COLOR)
         if dimmed:
             color.setAlpha(130)
         _draw_clawd(painter, rect, color)
-    elif name == "codex":
+    elif kind == "codex":
         painter.save()
         if dimmed:
             painter.setOpacity(0.5)
         _codex_renderer(CODEX_COLOR).render(painter, rect)
         painter.restore()
+    elif kind == "antigravity":
+        _draw_antigravity(painter, rect, dimmed)
+    if badge:
+        _draw_badge(painter, rect, badge, dimmed)
