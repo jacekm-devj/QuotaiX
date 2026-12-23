@@ -14,6 +14,7 @@ from .core import autostart as autostart_mod
 from .core import export as export_mod
 from .core import sessions as sessions_mod
 from .core import settings as settings_mod
+from .core import status as status_mod
 from .core.poller import Poller
 from .core.settings import Settings
 from .providers import Provider, ProviderError, UsageSnapshot
@@ -53,10 +54,11 @@ class QuotaixApp:
         self._poller.poll_failed.connect(self._on_poll_failed)
         self._poller.start()
 
-        # Active Claude Code session counter (stage 6) — a cheap local file
-        # read, so it can run more often than the network poll.
+        # Active Claude Code session counter (stage 6) and the session summary
+        # of status_file — cheap local file reads, so they run far more often
+        # than the network poll (a session waiting for you shows within 3 s).
         self._sessions_timer = QTimer()
-        self._sessions_timer.setInterval(10_000)
+        self._sessions_timer.setInterval(3_000)
         self._sessions_timer.timeout.connect(self._update_sessions_count)
         self._sessions_timer.start()
         self._update_sessions_count()
@@ -239,7 +241,14 @@ class QuotaixApp:
             return
         if not self._settings.show_sessions:
             self._widget.set_sessions_count(None)
+            self._widget.set_session_status(None)
             return
+        status = (
+            status_mod.read_status(status_mod.resolve_path(self._settings.status_file))
+            if self._settings.status_file
+            else None
+        )
+        self._widget.set_session_status(status)
         sessions = sessions_mod.read_active_sessions()
         self._widget.set_sessions_count(
             len(sessions) if sessions is not None else None

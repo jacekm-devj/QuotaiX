@@ -112,3 +112,71 @@ def test_popup_opens_on_the_screen_of_its_anchor(app, index: int) -> None:
         assert area.contains(popup.geometry())
     finally:
         popup.hide()
+
+
+def status_widget(command: str | None) -> TaskbarWidget:
+    from src.core.status import SessionStatus, StatusItem
+
+    settings = Settings(codex_enabled=False, status_command=command)
+    widget = TaskbarWidget(QMenu(), settings, lambda x, y: None)
+    widget.update_snapshots({"claude": started()}, settings)
+    widget.set_session_status(
+        SessionStatus(
+            waiting=(StatusItem("Fix login", "app", "Which variant?"),),
+            working=(StatusItem("Refactor", "api", ""), StatusItem("Docs", "web", "")),
+            done=(),
+        )
+    )
+    widget.grab()  # paints, which records where the counters are
+    return widget
+
+
+def release_at(widget: TaskbarWidget, x: int) -> None:
+    local = QPointF(x, 10)
+    for kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+        event = QMouseEvent(
+            kind,
+            local,
+            widget.mapToGlobal(local),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton if kind == QEvent.Type.MouseButtonPress else Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        if kind == QEvent.Type.MouseButtonPress:
+            widget.mousePressEvent(event)
+        else:
+            widget.mouseReleaseEvent(event)
+
+
+def test_session_counters_replace_the_session_count(app) -> None:
+    widget = status_widget(None)
+    assert [text for text, _ in widget._tail_parts()] == ["!1", "◐2", "✓0"]
+    widget.set_session_status(None)
+    widget.set_sessions_count(4)
+    assert [text for text, _ in widget._tail_parts()] == ["⚡4"]
+
+
+def test_click_on_the_counters_runs_the_status_command(app, monkeypatch) -> None:
+    import src.ui.taskbar_widget as module
+
+    started_commands: list = []
+    monkeypatch.setattr(module.subprocess, "Popen", lambda cmd, **kw: started_commands.append(cmd))
+    widget = status_widget("wt.exe -w _quake focus-tab -t 0")
+    release_at(widget, widget.width() - 5)
+    assert started_commands == ["wt.exe -w _quake focus-tab -t 0" if module.sys.platform == "win32" else ["wt.exe", "-w", "_quake", "focus-tab", "-t", "0"]]
+    assert not widget._popup.isVisible()
+    release_at(widget, 10)
+    assert len(started_commands) == 1 and widget._popup.isVisible()
+    widget._popup.hide()
+
+
+def test_click_on_the_counters_without_a_command_opens_the_popup(app) -> None:
+    from PySide6.QtWidgets import QLabel
+
+    widget = status_widget(None)
+    release_at(widget, widget.width() - 5)
+    assert widget._popup.isVisible()
+    texts = [label.text() for label in widget._popup.findChildren(QLabel)]
+    assert "Sessions" in texts and "Fix login" in texts and "app · Which variant?" in texts
+    assert "waiting" in texts and "working" in texts and "done" not in texts
+    widget._popup.hide()

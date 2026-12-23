@@ -10,6 +10,8 @@ from dataclasses import dataclass
 GREEN = "#23a55a"
 YELLOW = "#e0a800"
 RED = "#d83c3e"
+#: Session counters (core/status.py): done recently, beside green working.
+BLUE = "#4a90e2"
 UNKNOWN = "#6d6f78"  # the "?" state — no data / error
 
 WIDGET_BG = "#1f2026"

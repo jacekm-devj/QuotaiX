@@ -62,6 +62,13 @@ class Settings:
     attach_to_taskbar: bool = False
     # Show the number of active Claude Code sessions (stage 6).
     show_sessions: bool = True
+    # Session summary another tool writes (format: core/status.py), e.g.
+    # "%TEMP%/claude-dashboard/panel-summary.json". While it is fresh the
+    # widget shows waiting / working / done counters instead of ⚡n.
+    status_file: str | None = None
+    # Command line run when the counters are clicked, e.g. one that opens the
+    # dashboard which writes status_file. None = the click opens the popup.
+    status_command: str | None = None
     # Presentation mode for the taskbar widget ("default", "slim", ...).
     # Unknown values fall back to the default look, so a mode this build does
     # not know still loads.

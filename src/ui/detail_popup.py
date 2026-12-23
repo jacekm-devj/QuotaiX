@@ -16,6 +16,7 @@ from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QVBoxLayout, QWidget
 
 from ..core.accounts import Account
+from ..core.status import SessionStatus
 from ..providers import NoCredentialsError, ProviderError, UsageSnapshot, UsageWindow
 from ..providers.base import DATE_THRESHOLD_S
 from . import theme
@@ -33,6 +34,23 @@ SECTION_SPACING = 10
 #: How long after closing to ignore a re-open click (the click that dismisses
 #: a Qt popup also lands on the widget underneath).
 REOPEN_GUARD_S = 0.25
+
+
+#: Session groups of status_file: (SessionStatus attribute, label, colour).
+STATUS_GROUPS = (
+    ("waiting", "waiting", theme.RED),
+    ("working", "working", theme.GREEN),
+    ("done", "done", theme.BLUE),
+)
+#: Rows per group, and how much of a name / detail fits before "…".
+STATUS_MAX_ROWS = 6
+STATUS_NAME_CHARS = 40
+STATUS_DETAIL_CHARS = 60
+
+
+def _elide(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _clear_layout(layout) -> None:
@@ -144,6 +162,7 @@ class DetailPopup(QWidget):
         errors: dict[str, ProviderError],
         enabled: list[Account],
         sessions_count: int | None,
+        status: SessionStatus | None = None,
     ) -> None:
         """Rebuild the panel contents from the current state."""
         _clear_layout(self._root)
@@ -167,6 +186,12 @@ class DetailPopup(QWidget):
                 snapshots.get(account.name),
                 errors.get(account.name),
             )
+        if status is not None:
+            grid.setRowMinimumHeight(row, SECTION_SPACING)
+            grid.addWidget(self._divider(), row, 0, 1, 3)
+            row = self._add_status_rows(grid, row + 1, status)
+            # the counters say it all; ⚡n would count the same sessions again
+            sessions_count = None
         self._root.addLayout(grid)
         footer = self._build_footer(snapshots, sessions_count)
         if footer is not None:
@@ -233,6 +258,39 @@ class DetailPopup(QWidget):
                 self._muted(f"stale — {self._error_text(error)}"), row, 0, 1, 3
             )
         return row + 1
+
+    def _add_status_rows(self, grid: QGridLayout, row: int, status: SessionStatus) -> int:
+        """Sessions from status_file: a heading per non-empty group, then one
+        row per session (name, project and what it waits for)."""
+        title = QLabel("Sessions")
+        title_font = QFont()
+        title_font.setPixelSize(TITLE_FONT_PX)
+        title_font.setBold(True)
+        title.setFont(title_font)
+        grid.addWidget(title, row, 0, 1, 3)
+        row += 1
+        groups = [(label, color, getattr(status, attr)) for attr, label, color in STATUS_GROUPS]
+        if not any(items for _, _, items in groups):
+            grid.addWidget(self._muted("none running"), row, 0, 1, 3)
+            return row + 1
+        for label, color, items in groups:
+            for index, item in enumerate(items[:STATUS_MAX_ROWS]):
+                if index == 0:
+                    head = QLabel(label)
+                    head.setFont(self._base_font())
+                    head.setStyleSheet(f"color: {color};")
+                    grid.addWidget(head, row, 0)
+                name = QLabel(_elide(item.name, STATUS_NAME_CHARS))
+                name.setFont(self._base_font())
+                name.setStyleSheet(f"color: {theme.WIDGET_TEXT};")
+                grid.addWidget(name, row, 1)
+                where = " · ".join(part for part in (item.project, item.detail) if part)
+                grid.addWidget(self._muted(_elide(where, STATUS_DETAIL_CHARS)), row, 2)
+                row += 1
+            if len(items) > STATUS_MAX_ROWS:
+                grid.addWidget(self._muted(f"+{len(items) - STATUS_MAX_ROWS} more"), row, 1, 1, 2)
+                row += 1
+        return row
 
     def _build_footer(
         self, snapshots: dict[str, UsageSnapshot], sessions_count: int | None

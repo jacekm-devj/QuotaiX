@@ -144,6 +144,28 @@ the widget). This requires adding hooks to `~/.claude/settings.json` — see
 [hooks/README.md](hooks/README.md) for instructions. Without the hooks the
 counter simply does not appear.
 
+### Session status from another tool (optional)
+
+A session dashboard that knows more than the hooks — which session waits for
+your answer, which one just finished — can write a small summary, and the
+widget then shows three counters in place of ⚡n: `!n` waiting for you (red),
+`◐n` working (green) and `✓n` done recently (blue). The detail popup lists the
+sessions by name, with their project and the question they wait on. Set in
+`%APPDATA%/QuotaiX/settings.json`:
+
+```json
+{
+  "status_file": "%TEMP%/claude-dashboard/panel-summary.json",
+  "status_command": "wt.exe -w _quake focus-tab -t 0"
+}
+```
+
+`status_command` (optional) runs when you click the counters, e.g. to open
+that dashboard; without it the click opens the popup. The file is read every
+3 s; its format is described in [src/core/status.py](src/core/status.py). When
+it is missing or its `updated_at` is older than a minute (the writer is not
+running) the widget goes back to ⚡n.
+
 ### Config files and logs
 
 | What | Where |

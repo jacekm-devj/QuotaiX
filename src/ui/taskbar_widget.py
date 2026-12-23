@@ -32,6 +32,9 @@ Resilience (SPEC stage 3):
 from __future__ import annotations
 
 import logging
+import shlex
+import subprocess
+import sys
 from dataclasses import dataclass
 from typing import Callable
 
@@ -50,6 +53,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QWidget
 from ..core import accounts
 from ..core.accounts import Account
 from ..core.settings import Settings
+from ..core.status import SessionStatus
 from ..providers import NoCredentialsError, ProviderError, UsageSnapshot, UsageWindow
 from . import provider_icons, theme, win32_taskbar
 from .detail_popup import DetailPopup
@@ -151,6 +155,17 @@ LAYOUTS: dict[str, _Layout] = {
 DEFAULT_MODE = "default"
 #: Menu labels for the modes. Keys must stay in sync with LAYOUTS.
 DISPLAY_MODE_LABELS = {"default": "Default", "slim": "Slim", "ultra": "Ultra slim"}
+
+
+#: Session counters from status_file: (SessionStatus attribute, mark, colour
+#: while non-zero). A zero counter stays, dimmed, so the counters do not shift.
+STATUS_COUNTERS = (
+    ("waiting", "!", theme.RED),
+    ("working", "◐", theme.GREEN),
+    ("done", "✓", theme.BLUE),
+)
+#: Between two session counters.
+STATUS_GAP = 8
 
 
 def _layout_for(mode: str) -> _Layout:
@@ -261,6 +276,10 @@ class TaskbarWidget(QWidget):
         self._snapshots: dict[str, UsageSnapshot] = {}
         self._errors: dict[str, ProviderError] = {}
         self._sessions_count: int | None = None  # stage 6
+        self._status: SessionStatus | None = None
+        #: Horizontal span (x from, x to) of the session counters as last
+        #: painted — a click inside it runs status_command.
+        self._status_span: tuple[int, int] | None = None
         self._drag_offset: QPoint | None = None
         self._press_pos: QPoint | None = None
         self._dragged = False
@@ -387,6 +406,26 @@ class TaskbarWidget(QWidget):
         width += (len(columns) - 1) * window_gap
         return width
 
+    def _tail_parts(self) -> list[tuple[str, str]]:
+        """(text, colour) drawn after the providers: the session counters from
+        status_file while it is fresh, else ⚡n, else nothing."""
+        if self._status is not None:
+            dim = theme.mix(self._palette.bg, self._palette.subtext, 0.6)
+            return [
+                (f"{mark}{len(items)}", color if items else dim)
+                for attribute, mark, color in STATUS_COUNTERS
+                for items in (getattr(self._status, attribute),)
+            ]
+        if self._sessions_count is not None and self._settings.show_sessions:
+            return [(f"⚡{self._sessions_count}", self._palette.subtext)]
+        return []
+
+    @staticmethod
+    def _tail_width(metrics: QFontMetrics, parts: list[tuple[str, str]]) -> int:
+        return sum(metrics.horizontalAdvance(text) for text, _ in parts) + STATUS_GAP * (
+            len(parts) - 1
+        )
+
     def _apply_size(self) -> None:
         height = max(MIN_WIDGET_HEIGHT, self._taskbar_height() - 2 * MARGIN_V)
         self._font_px = max(FONT_MIN, min(FONT_MAX, round(height * FONT_RATIO)))
@@ -401,8 +440,9 @@ class TaskbarWidget(QWidget):
             self._block_width(metrics, account.name, icon, mark, layout.window_gap)
             for account in providers
         )
-        if self._sessions_count is not None and self._settings.show_sessions:
-            width += metrics.horizontalAdvance(f"⚡{self._sessions_count}") + layout.block_spacing
+        parts = self._tail_parts()
+        if parts:
+            width += self._tail_width(metrics, parts) + layout.block_spacing
 
         previous = self.size()
         self.setFixedSize(max(width, MIN_WIDGET_HEIGHT), height)
@@ -622,11 +662,34 @@ class TaskbarWidget(QWidget):
             if self._dragged:
                 position = self.frameGeometry().topLeft()
                 self._on_position_changed(position.x(), position.y())
-            else:
+            elif not (
+                self._on_status(event.position().toPoint().x()) and self._run_status_command()
+            ):
                 self._toggle_popup()
             self._drag_offset = None
             self._dragged = False
             event.accept()
+
+    def _on_status(self, x: int) -> bool:
+        span = self._status_span
+        return span is not None and span[0] <= x <= span[1]
+
+    def _run_status_command(self) -> bool:
+        """Start status_command, detached; False when unset or it failed
+        (the click then opens the popup as usual)."""
+        command = self._settings.status_command
+        if not command:
+            return False
+        try:
+            if sys.platform == "win32":
+                subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW)
+            else:
+                subprocess.Popen(shlex.split(command), start_new_session=True)
+        except (OSError, ValueError) as exc:
+            log.warning("status_command failed: %s", exc)
+            return False
+        self._popup.hide()
+        return True
 
     def _toggle_popup(self) -> None:
         """Left click with no drag = show/hide the detail panel."""
@@ -647,6 +710,7 @@ class TaskbarWidget(QWidget):
             self._errors,
             self._enabled_providers(),
             self._sessions_count if self._settings.show_sessions else None,
+            self._status,
         )
 
     def contextMenuEvent(self, event) -> None:
@@ -676,6 +740,15 @@ class TaskbarWidget(QWidget):
         """Set the number of active Claude Code sessions (stage 6); None = hide."""
         if count != self._sessions_count:
             self._sessions_count = count
+            self._apply_size()
+            self.update()
+            if self._popup.isVisible():
+                self._refresh_popup()
+
+    def set_session_status(self, status: SessionStatus | None) -> None:
+        """Set the session summary from status_file; None = show ⚡n instead."""
+        if status != self._status:
+            self._status = status
             self._apply_size()
             self.update()
             if self._popup.isVisible():
@@ -718,21 +791,29 @@ class TaskbarWidget(QWidget):
                 + layout.block_spacing
             )
 
-        if self._sessions_count is not None and self._settings.show_sessions:
-            text = f"⚡{self._sessions_count}"
-            # The counter is not a subscription, but set off the same way —
-            # otherwise it reads as one more number of the last provider.
+        parts = self._tail_parts()
+        self._status_span = None
+        if parts:
+            # The counters are not a subscription, but set off the same way —
+            # otherwise they read as one more number of the last provider.
             if content_end is not None:
                 self._paint_separator(painter, (content_end + x) / 2)
-            painter.setPen(QColor(self._palette.subtext))
-            painter.drawText(
-                x,
-                0,
-                metrics.horizontalAdvance(text),
-                self.height(),
-                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                text,
-            )
+            start = x
+            for text, color in parts:
+                painter.setPen(QColor(color))
+                width = metrics.horizontalAdvance(text)
+                painter.drawText(
+                    x,
+                    0,
+                    width,
+                    self.height(),
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                    text,
+                )
+                x += width + STATUS_GAP
+            if self._status is not None:
+                # From the separator to the right edge: an easy target.
+                self._status_span = (start - layout.block_spacing // 2, self.width())
         painter.end()
 
     def _paint_separator(self, painter: QPainter, x: float) -> None:
