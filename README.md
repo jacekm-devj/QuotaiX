@@ -148,8 +148,8 @@ counter simply does not appear.
 
 A session dashboard that knows more than the hooks — which session waits for
 your answer, which one just finished — can write a small summary, and the
-widget then shows three counters in place of ⚡n: `!n` waiting for you (red),
-`◐n` working (green) and `✓n` done recently (blue). The detail popup lists the
+widget then shows three badges in place of ⚡n: `! n` waiting for you (red),
+`▶ n` working (green) and `✓ n` done recently (blue); a zero badge stays, faint. The detail popup lists the
 sessions by name, with their project and the question they wait on. Set in
 `%APPDATA%/QuotaiX/settings.json`:
 
