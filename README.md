@@ -160,11 +160,14 @@ sessions by name, with their project and the question they wait on. Set in
 }
 ```
 
-`status_command` (optional) runs when you click the counters, e.g. to open
-that dashboard; without it the click opens the popup. The file is read every
-3 s; its format is described in [src/core/status.py](src/core/status.py). When
-it is missing or its `updated_at` is older than a minute (the writer is not
-running) the widget goes back to ⚡n.
+`status_command` (optional) runs when you click a badge, e.g. to open that
+dashboard; `{group}` in it becomes the group of the badge clicked (`waiting`,
+`working` or `done`), so the dashboard can open filtered. Without it the click
+opens the popup. When more sessions start to wait, the red badge blinks for a
+few seconds. The file is read every 3 s; its format is described in
+[src/core/status.py](src/core/status.py). When it is missing or its
+`updated_at` is older than a minute (the writer is not running) the badges
+turn faint with a dash instead of a number.
 
 ### Config files and logs
 

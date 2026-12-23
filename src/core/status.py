@@ -15,7 +15,7 @@ working, done recently — instead of ⚡n. QuotaiX only reads the file::
 
 The writer decides what each list means (e.g. when a finished session stops
 counting as done). ``updated_at`` older than STALE_AFTER_S means the writer
-is no longer running: the summary is ignored and the widget falls back to ⚡n.
+is no longer running: the widget then shows the badges faint, with a dash.
 """
 
 from __future__ import annotations
@@ -45,6 +45,14 @@ class SessionStatus:
     waiting: tuple[StatusItem, ...]
     working: tuple[StatusItem, ...]
     done: tuple[StatusItem, ...]
+    #: False: status_file is set but missing or stale — the writer is not
+    #: running. The widget then shows faint dashes rather than falling back to
+    #: ⚡n, so a dead dashboard is visible instead of silently looking calm.
+    available: bool = True
+
+
+#: What the app passes while status_file is set but gives no fresh summary.
+UNAVAILABLE = SessionStatus((), (), (), available=False)
 
 
 def resolve_path(raw: str) -> Path:

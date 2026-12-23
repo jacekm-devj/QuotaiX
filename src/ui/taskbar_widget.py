@@ -173,6 +173,9 @@ BADGE_PAD_H = 6
 BADGE_RATIO = 0.74
 #: Between a badge's mark and its number (a narrow no-break space).
 BADGE_SPACE = "\u202f"
+#: The waiting badge blinks this many half-periods when sessions start to wait.
+FLASH_TICKS = 16
+FLASH_INTERVAL_MS = 450
 
 
 def _layout_for(mode: str) -> _Layout:
@@ -284,9 +287,16 @@ class TaskbarWidget(QWidget):
         self._errors: dict[str, ProviderError] = {}
         self._sessions_count: int | None = None  # stage 6
         self._status: SessionStatus | None = None
-        #: Horizontal span (x from, x to) of the session counters as last
-        #: painted — a click inside it runs status_command.
-        self._status_span: tuple[int, int] | None = None
+        #: (x from, x to, group) of each session badge as last painted — a
+        #: click runs status_command with {group} filled in; the separator and
+        #: the gaps belong to the badge beside them, group "" left of the first.
+        self._status_spans: list[tuple[int, int, str]] = []
+        #: Half-blinks left of the waiting badge after more sessions started to
+        #: wait (odd = inverted), so a new one catches the eye.
+        self._flash_ticks = 0
+        self._flash_timer = QTimer(self)
+        self._flash_timer.setInterval(FLASH_INTERVAL_MS)
+        self._flash_timer.timeout.connect(self._flash_tick)
         self._drag_offset: QPoint | None = None
         self._press_pos: QPoint | None = None
         self._dragged = False
@@ -419,15 +429,23 @@ class TaskbarWidget(QWidget):
         plain text, else nothing."""
         if self._status is not None:
             faint = self._palette.track
-            return [
-                (
-                    f"{mark}{BADGE_SPACE}{len(items)}",
-                    "#ffffff" if items else self._palette.subtext,
-                    color if items else faint,
-                )
-                for attribute, mark, color in STATUS_COUNTERS
-                for items in (getattr(self._status, attribute),)
-            ]
+            if not self._status.available:
+                return [
+                    (f"{mark}{BADGE_SPACE}–", self._palette.subtext, faint)
+                    for _, mark, _ in STATUS_COUNTERS
+                ]
+            parts = []
+            for attribute, mark, color in STATUS_COUNTERS:
+                items = getattr(self._status, attribute)
+                text = f"{mark}{BADGE_SPACE}{len(items)}"
+                if not items:
+                    parts.append((text, self._palette.subtext, faint))
+                elif attribute == "waiting" and self._flash_ticks % 2:
+                    # the blink: the same badge inverted, white with red text
+                    parts.append((text, color, "#ffffff"))
+                else:
+                    parts.append((text, "#ffffff", color))
+            return parts
         if self._sessions_count is not None and self._settings.show_sessions:
             return [(f"⚡{self._sessions_count}", self._palette.subtext, None)]
         return []
@@ -684,24 +702,29 @@ class TaskbarWidget(QWidget):
             if self._dragged:
                 position = self.frameGeometry().topLeft()
                 self._on_position_changed(position.x(), position.y())
-            elif not (
-                self._on_status(event.position().toPoint().x()) and self._run_status_command()
-            ):
-                self._toggle_popup()
+            else:
+                group = self._status_group_at(event.position().toPoint().x())
+                if group is None or not self._run_status_command(group):
+                    self._toggle_popup()
             self._drag_offset = None
             self._dragged = False
             event.accept()
 
-    def _on_status(self, x: int) -> bool:
-        span = self._status_span
-        return span is not None and span[0] <= x <= span[1]
+    def _status_group_at(self, x: int) -> str | None:
+        """The session group ("waiting", "working", "done") of the badge under
+        x, or None when x is not on the badges."""
+        for start, end, group in self._status_spans:
+            if start <= x <= end:
+                return group
+        return None
 
-    def _run_status_command(self) -> bool:
-        """Start status_command, detached; False when unset or it failed
-        (the click then opens the popup as usual)."""
+    def _run_status_command(self, group: str) -> bool:
+        """Start status_command with {group} filled in, detached; False when
+        unset or it failed (the click then opens the popup as usual)."""
         command = self._settings.status_command
         if not command:
             return False
+        command = command.replace("{group}", group)
         try:
             if sys.platform == "win32":
                 subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -770,11 +793,21 @@ class TaskbarWidget(QWidget):
     def set_session_status(self, status: SessionStatus | None) -> None:
         """Set the session summary from status_file; None = show ⚡n instead."""
         if status != self._status:
+            before = len(self._status.waiting) if self._status else 0
+            if status is not None and len(status.waiting) > before:
+                self._flash_ticks = FLASH_TICKS
+                self._flash_timer.start()
             self._status = status
             self._apply_size()
             self.update()
             if self._popup.isVisible():
                 self._refresh_popup()
+
+    def _flash_tick(self) -> None:
+        self._flash_ticks = max(0, self._flash_ticks - 1)
+        if not self._flash_ticks:
+            self._flash_timer.stop()
+        self.update()
 
     def apply_display_mode(self) -> None:
         """Re-lay-out after the presentation mode changed (reads settings)."""
@@ -814,13 +847,13 @@ class TaskbarWidget(QWidget):
             )
 
         parts = self._tail_parts()
-        self._status_span = None
+        self._status_spans = []
         if parts:
             # The counters are not a subscription, but set off the same way —
             # otherwise they read as one more number of the last provider.
             if content_end is not None:
                 self._paint_separator(painter, (content_end + x) / 2)
-            start = x
+            edge = x - layout.block_spacing // 2
             badge_h = round(self.height() * BADGE_RATIO)
             top = (self.height() - badge_h) / 2
             for text, color, fill in parts:
@@ -843,11 +876,17 @@ class TaskbarWidget(QWidget):
                     | (Qt.AlignmentFlag.AlignHCenter if fill else Qt.AlignmentFlag.AlignLeft),
                     text,
                 )
+                if self._status is not None:
+                    # each badge with half the gap on both sides; the first
+                    # from the separator, the last to the right edge
+                    group = STATUS_COUNTERS[len(self._status_spans)][0]
+                    self._status_spans.append((edge, x + width + STATUS_GAP // 2, group))
+                    edge = x + width + STATUS_GAP // 2 + 1
                 x += width + STATUS_GAP
+            if self._status_spans:
+                start, _, group = self._status_spans[-1]
+                self._status_spans[-1] = (start, self.width(), group)
             painter.setFont(self._row_font())
-            if self._status is not None:
-                # From the separator to the right edge: an easy target.
-                self._status_span = (start - layout.block_spacing // 2, self.width())
         painter.end()
 
     def _paint_separator(self, painter: QPainter, x: float) -> None:

@@ -194,3 +194,51 @@ def test_popup_shows_session_names_as_plain_text(app) -> None:
     labels = popup.findChildren(QLabel)
     assert labels and all(label.textFormat() == Qt.TextFormat.PlainText for label in labels)
     assert markup in [label.text() for label in labels]
+
+
+def test_each_badge_fills_in_its_own_group(app, monkeypatch) -> None:
+    import src.ui.taskbar_widget as module
+
+    commands: list = []
+    monkeypatch.setattr(module.subprocess, "Popen", lambda cmd, **kw: commands.append(cmd))
+    monkeypatch.setattr(module.sys, "platform", "win32")
+    widget = status_widget("show.cmd {group}")
+    spans = widget._status_spans
+    assert [group for _, _, group in spans] == ["waiting", "working", "done"]
+    assert spans[-1][1] == widget.width()
+    assert all(a[1] < b[0] for a, b in zip(spans, spans[1:])), "spans do not overlap"
+    for start, end, _ in spans:
+        release_at(widget, (start + end) // 2)
+    assert commands == ["show.cmd waiting", "show.cmd working", "show.cmd done"]
+
+
+def test_unavailable_summary_shows_faint_dashes(app) -> None:
+    from PySide6.QtWidgets import QLabel
+
+    from src.core.status import UNAVAILABLE
+
+    widget = status_widget(None)
+    widget.set_session_status(UNAVAILABLE)
+    assert [text for text, _, _ in widget._tail_parts()] == ["!\u202f–", "▶\u202f–", "✓\u202f–"]
+    widget._toggle_popup()
+    texts = [label.text() for label in widget._popup.findChildren(QLabel)]
+    assert any("no fresh summary" in text for text in texts)
+    widget._popup.hide()
+
+
+def test_waiting_badge_blinks_when_more_sessions_wait(app) -> None:
+    from src.core.status import SessionStatus, StatusItem
+
+    widget = status_widget(None)
+    widget._flash_timer.stop()
+    widget._flash_ticks = 0
+    one = widget._status
+    widget.set_session_status(SessionStatus(one.waiting, (), ()))
+    assert widget._flash_ticks == 0, "fewer waiting: no blink"
+    widget.set_session_status(SessionStatus(one.waiting + (StatusItem("New", "x", ""),), (), ()))
+    assert widget._flash_ticks > 0 and widget._flash_timer.isActive()
+    widget._flash_ticks = 1
+    fill_inverted = widget._tail_parts()[0][2]
+    widget._flash_tick()
+    assert fill_inverted == "#ffffff" and widget._tail_parts()[0][2] != "#ffffff"
+    assert not widget._flash_timer.isActive()

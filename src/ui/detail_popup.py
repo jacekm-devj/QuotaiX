@@ -279,6 +279,15 @@ class DetailPopup(QWidget):
         title.setFont(title_font)
         grid.addWidget(title, row, 0, 1, 3)
         row += 1
+        if not status.available:
+            grid.addWidget(
+                self._muted("no fresh summary for over a minute — is the tool that writes it running?"),
+                row,
+                0,
+                1,
+                3,
+            )
+            return row + 1
         groups = [(label, color, getattr(status, attr)) for attr, label, color in STATUS_GROUPS]
         if not any(items for _, _, items in groups):
             grid.addWidget(self._muted("none running"), row, 0, 1, 3)

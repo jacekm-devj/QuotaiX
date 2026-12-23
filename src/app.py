@@ -245,6 +245,7 @@ class QuotaixApp:
             return
         status = (
             status_mod.read_status(status_mod.resolve_path(self._settings.status_file))
+            or status_mod.UNAVAILABLE
             if self._settings.status_file
             else None
         )
