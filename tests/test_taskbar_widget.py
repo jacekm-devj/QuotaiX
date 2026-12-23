@@ -150,10 +150,10 @@ def release_at(widget: TaskbarWidget, x: int) -> None:
 
 def test_session_counters_replace_the_session_count(app) -> None:
     widget = status_widget(None)
-    assert [text for text, _ in widget._tail_parts()] == ["!1", "◐2", "✓0"]
+    assert [text for text, _, _ in widget._tail_parts()] == ["!\u202f1", "▶\u202f2", "✓\u202f0"]
     widget.set_session_status(None)
     widget.set_sessions_count(4)
-    assert [text for text, _ in widget._tail_parts()] == ["⚡4"]
+    assert [text for text, _, _ in widget._tail_parts()] == ["⚡4"]
 
 
 def test_click_on_the_counters_runs_the_status_command(app, monkeypatch) -> None:

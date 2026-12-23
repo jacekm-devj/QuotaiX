@@ -157,15 +157,22 @@ DEFAULT_MODE = "default"
 DISPLAY_MODE_LABELS = {"default": "Default", "slim": "Slim", "ultra": "Ultra slim"}
 
 
-#: Session counters from status_file: (SessionStatus attribute, mark, colour
-#: while non-zero). A zero counter stays, dimmed, so the counters do not shift.
+#: Session counters from status_file: (SessionStatus attribute, mark, badge
+#: colour while non-zero). Each is a filled badge with the mark and the number
+#: in white, so the two cannot run together and the group reads apart from the
+#: limits. A zero counter stays as a faint badge, so the others do not shift.
 STATUS_COUNTERS = (
     ("waiting", "!", theme.RED),
-    ("working", "◐", theme.GREEN),
+    ("working", "▶", theme.GREEN),
     ("done", "✓", theme.BLUE),
 )
-#: Between two session counters.
-STATUS_GAP = 8
+#: Between two badges; inside a badge, left/right of its text.
+STATUS_GAP = 5
+BADGE_PAD_H = 6
+#: Badge height as a fraction of the widget height.
+BADGE_RATIO = 0.74
+#: Between a badge's mark and its number (a narrow no-break space).
+BADGE_SPACE = "\u202f"
 
 
 def _layout_for(mode: str) -> _Layout:
@@ -406,25 +413,40 @@ class TaskbarWidget(QWidget):
         width += (len(columns) - 1) * window_gap
         return width
 
-    def _tail_parts(self) -> list[tuple[str, str]]:
-        """(text, colour) drawn after the providers: the session counters from
-        status_file while it is fresh, else ⚡n, else nothing."""
+    def _tail_parts(self) -> list[tuple[str, str, str | None]]:
+        """(text, text colour, badge fill or None) drawn after the providers:
+        the session counters from status_file while it is fresh, else ⚡n as
+        plain text, else nothing."""
         if self._status is not None:
-            dim = theme.mix(self._palette.bg, self._palette.subtext, 0.6)
+            faint = self._palette.track
             return [
-                (f"{mark}{len(items)}", color if items else dim)
+                (
+                    f"{mark}{BADGE_SPACE}{len(items)}",
+                    "#ffffff" if items else self._palette.subtext,
+                    color if items else faint,
+                )
                 for attribute, mark, color in STATUS_COUNTERS
                 for items in (getattr(self._status, attribute),)
             ]
         if self._sessions_count is not None and self._settings.show_sessions:
-            return [(f"⚡{self._sessions_count}", self._palette.subtext)]
+            return [(f"⚡{self._sessions_count}", self._palette.subtext, None)]
         return []
 
-    @staticmethod
-    def _tail_width(metrics: QFontMetrics, parts: list[tuple[str, str]]) -> int:
-        return sum(metrics.horizontalAdvance(text) for text, _ in parts) + STATUS_GAP * (
-            len(parts) - 1
-        )
+    def _badge_font(self) -> QFont:
+        font = self._row_font()
+        font.setBold(True)
+        return font
+
+    def _tail_width(self, parts: list[tuple[str, str, str | None]]) -> int:
+        plain = QFontMetrics(self._row_font())
+        badge = QFontMetrics(self._badge_font())
+        widths = [
+            badge.horizontalAdvance(text) + 2 * BADGE_PAD_H
+            if fill
+            else plain.horizontalAdvance(text)
+            for text, _, fill in parts
+        ]
+        return sum(widths) + STATUS_GAP * (len(parts) - 1)
 
     def _apply_size(self) -> None:
         height = max(MIN_WIDGET_HEIGHT, self._taskbar_height() - 2 * MARGIN_V)
@@ -442,7 +464,7 @@ class TaskbarWidget(QWidget):
         )
         parts = self._tail_parts()
         if parts:
-            width += self._tail_width(metrics, parts) + layout.block_spacing
+            width += self._tail_width(parts) + layout.block_spacing
 
         previous = self.size()
         self.setFixedSize(max(width, MIN_WIDGET_HEIGHT), height)
@@ -799,18 +821,30 @@ class TaskbarWidget(QWidget):
             if content_end is not None:
                 self._paint_separator(painter, (content_end + x) / 2)
             start = x
-            for text, color in parts:
+            badge_h = round(self.height() * BADGE_RATIO)
+            top = (self.height() - badge_h) / 2
+            for text, color, fill in parts:
+                font = self._badge_font() if fill else self._row_font()
+                width = QFontMetrics(font).horizontalAdvance(text)
+                if fill:
+                    width += 2 * BADGE_PAD_H
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(QColor(fill))
+                    radius = badge_h / 2
+                    painter.drawRoundedRect(QRectF(x, top, width, badge_h), radius, radius)
+                painter.setFont(font)
                 painter.setPen(QColor(color))
-                width = metrics.horizontalAdvance(text)
                 painter.drawText(
                     x,
                     0,
                     width,
                     self.height(),
-                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                    Qt.AlignmentFlag.AlignVCenter
+                    | (Qt.AlignmentFlag.AlignHCenter if fill else Qt.AlignmentFlag.AlignLeft),
                     text,
                 )
                 x += width + STATUS_GAP
+            painter.setFont(self._row_font())
             if self._status is not None:
                 # From the separator to the right edge: an easy target.
                 self._status_span = (start - layout.block_spacing // 2, self.width())
