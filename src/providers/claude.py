@@ -329,6 +329,11 @@ NATIVE_CLI_PATH = (
 )
 
 
+#: The minimal prompt. Without --no-session-persistence every refresh leaves a
+#: stored session that /resume and session pickers then list.
+REFRESH_ARGS = ["-p", ".", "--no-session-persistence"]
+
+
 def _resolve_cli_command() -> list[str]:
     """Command that launches the Claude CLI with a minimal prompt.
 
@@ -343,8 +348,8 @@ def _resolve_cli_command() -> list[str]:
     if found is None:
         found = "claude.cmd" if sys.platform == "win32" else "claude"
     if found.lower().endswith((".cmd", ".bat")):
-        return ["cmd.exe", "/c", found, "-p", "."]
-    return [found, "-p", "."]
+        return ["cmd.exe", "/c", found, *REFRESH_ARGS]
+    return [found, *REFRESH_ARGS]
 
 
 def cli_refresh_token(config_dir: Path | None = None) -> None:

@@ -407,7 +407,7 @@ class TestCliRefreshEnvironment:
 class TestResolveCliCommand:
     def test_native_exe_on_path_runs_directly(self, monkeypatch) -> None:
         monkeypatch.setattr(claude_mod.shutil, "which", lambda name: r"C:\bin\claude.EXE")
-        assert claude_mod._resolve_cli_command() == [r"C:\bin\claude.EXE", "-p", "."]
+        assert claude_mod._resolve_cli_command() == [r"C:\bin\claude.EXE", "-p", ".", "--no-session-persistence"]
 
     def test_npm_shim_runs_through_cmd(self, monkeypatch) -> None:
         monkeypatch.setattr(claude_mod.shutil, "which", lambda name: r"C:\npm\claude.CMD")
