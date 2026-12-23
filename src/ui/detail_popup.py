@@ -53,6 +53,16 @@ def _elide(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def _plain(text: str) -> QLabel:
+    """A label that never renders its text as rich text: names, details and
+    error messages come from files and APIs, and QLabel would otherwise take
+    HTML in them as markup (an <img> pointing at a share, for one)."""
+    label = QLabel()
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setText(text)
+    return label
+
+
 def _clear_layout(layout) -> None:
     """Remove and delete every item of a layout, recursively."""
     while layout.count():
@@ -207,7 +217,7 @@ class DetailPopup(QWidget):
         error: ProviderError | None,
     ) -> int:
         """Add one provider's rows to ``grid`` from ``row``; return the next free row."""
-        title = QLabel(title_text)
+        title = _plain(title_text)
         title_font = QFont()
         title_font.setPixelSize(TITLE_FONT_PX)
         title_font.setBold(True)
@@ -262,7 +272,7 @@ class DetailPopup(QWidget):
     def _add_status_rows(self, grid: QGridLayout, row: int, status: SessionStatus) -> int:
         """Sessions from status_file: a heading per non-empty group, then one
         row per session (name, project and what it waits for)."""
-        title = QLabel("Sessions")
+        title = _plain("Sessions")
         title_font = QFont()
         title_font.setPixelSize(TITLE_FONT_PX)
         title_font.setBold(True)
@@ -276,11 +286,11 @@ class DetailPopup(QWidget):
         for label, color, items in groups:
             for index, item in enumerate(items[:STATUS_MAX_ROWS]):
                 if index == 0:
-                    head = QLabel(label)
+                    head = _plain(label)
                     head.setFont(self._base_font())
                     head.setStyleSheet(f"color: {color};")
                     grid.addWidget(head, row, 0)
-                name = QLabel(_elide(item.name, STATUS_NAME_CHARS))
+                name = _plain(_elide(item.name, STATUS_NAME_CHARS))
                 name.setFont(self._base_font())
                 name.setStyleSheet(f"color: {theme.WIDGET_TEXT};")
                 grid.addWidget(name, row, 1)
@@ -321,14 +331,14 @@ class DetailPopup(QWidget):
         return font
 
     def _muted(self, text: str) -> QLabel:
-        label = QLabel(text)
+        label = _plain(text)
         label.setFont(self._base_font())
         label.setStyleSheet(f"color: {theme.WIDGET_SUBTEXT};")
         return label
 
     def _count(self, value: int) -> QLabel:
         """A plain bold number, aligned with the percentages above it."""
-        label = QLabel(str(value))
+        label = _plain(str(value))
         font = self._base_font()
         font.setBold(True)
         label.setFont(font)
@@ -340,7 +350,7 @@ class DetailPopup(QWidget):
 
     def _percent(self, window: UsageWindow) -> QLabel:
         text = "?" if window.percent is None else f"{window.percent:.0f}%"
-        label = QLabel(text)
+        label = _plain(text)
         font = self._base_font()
         font.setBold(True)
         label.setFont(font)

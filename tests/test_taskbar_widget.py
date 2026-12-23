@@ -180,3 +180,17 @@ def test_click_on_the_counters_without_a_command_opens_the_popup(app) -> None:
     assert "Sessions" in texts and "Fix login" in texts and "app · Which variant?" in texts
     assert "waiting" in texts and "working" in texts and "done" not in texts
     widget._popup.hide()
+
+
+def test_popup_shows_session_names_as_plain_text(app) -> None:
+    from PySide6.QtWidgets import QLabel
+
+    from src.core.status import SessionStatus, StatusItem
+    from src.ui.detail_popup import DetailPopup
+
+    popup = DetailPopup()
+    markup = '<img src="//host/share/x.png">'
+    popup.update_data({}, {}, [], None, SessionStatus((StatusItem(markup, "app", "<b>q</b>"),), (), ()))
+    labels = popup.findChildren(QLabel)
+    assert labels and all(label.textFormat() == Qt.TextFormat.PlainText for label in labels)
+    assert markup in [label.text() for label in labels]
