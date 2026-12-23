@@ -5,4 +5,4 @@ that the `vX.Y.Z` tag matches this value (see README, section
 "Releasing a new version").
 """
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
